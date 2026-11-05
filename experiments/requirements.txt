@@ -1,0 +1,9 @@
+# 第六步：模型训练、导出、量化和时延对比
+-r ../backend/requirements-edge.txt
+torch>=2.4
+torchvision>=0.19
+timm>=1.0
+onnx>=1.16
+onnxscript>=0.1
+pytest>=8
+-r ../backend/requirements-speech-emotion.txt

@@ -1,0 +1,5 @@
+# 可选：RAVDESS 语音情绪训练和本地推理
+-r requirements-edge.txt
+torch>=2.6
+transformers>=4.44,<5
+safetensors>=0.4

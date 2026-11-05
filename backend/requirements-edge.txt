@@ -1,0 +1,11 @@
+# 第四步：边缘推理服务（语音转写、表情识别）和云端大模型
+-r requirements-dms.txt
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
+httpx>=0.27
+faster-whisper>=1.1
+onnxruntime>=1.19
+emotiefflib>=1.1
+# 可选：SenseVoice 对比（体积较大）
+# funasr torch torchaudio

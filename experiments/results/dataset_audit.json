@@ -1,0 +1,91 @@
+{
+  "datasets": {
+    "fer2013": {
+      "splits": {
+        "train": {
+          "angry": 3196,
+          "disgust": 349,
+          "fear": 3277,
+          "happy": 5772,
+          "neutral": 3972,
+          "sad": 3864,
+          "surprise": 2537
+        },
+        "val": {
+          "angry": 799,
+          "disgust": 87,
+          "fear": 820,
+          "happy": 1443,
+          "neutral": 993,
+          "sad": 966,
+          "surprise": 634
+        },
+        "test": {
+          "angry": 958,
+          "disgust": 111,
+          "fear": 1024,
+          "happy": 1774,
+          "neutral": 1233,
+          "sad": 1247,
+          "surprise": 831
+        }
+      },
+      "exact_duplicate_groups_cross_split": {
+        "test/train": 390,
+        "test/train/val": 42,
+        "train/val": 344,
+        "test/val": 99
+      },
+      "duplicate_groups_with_conflicting_labels": 57
+    },
+    "revitsone": {
+      "splits": {
+        "train": {
+          "other_activities": 1483,
+          "safe_driving": 1542,
+          "talking_phone": 1518,
+          "texting_phone": 1542,
+          "turning": 1440
+        },
+        "val": {
+          "other_activities": 318,
+          "safe_driving": 330,
+          "talking_phone": 325,
+          "texting_phone": 330,
+          "turning": 309
+        },
+        "test": {
+          "other_activities": 318,
+          "safe_driving": 331,
+          "talking_phone": 326,
+          "texting_phone": 331,
+          "turning": 308
+        }
+      },
+      "exact_duplicate_groups_cross_split": {},
+      "duplicate_groups_with_conflicting_labels": 0
+    },
+    "ravdess": {
+      "audio_speech_wav": 1440,
+      "actor_dirs": 24
+    },
+    "mac_slu": {
+      "label_rows": {
+        "train": 18000,
+        "dev": 1391,
+        "test": 1151
+      },
+      "test_audio_wav": 1151
+    },
+    "ddd": {
+      "images": 41793
+    },
+    "yawdd": {
+      "avi_videos": 349
+    },
+    "uta_rldd": {
+      "present": false
+    }
+  },
+  "scope_note": "UTA-RLDD omitted by user for this experiment round"
+}

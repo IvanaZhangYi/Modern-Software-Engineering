@@ -1,0 +1,90 @@
+[
+  {
+    "scenario": "hot_sun",
+    "mode": "proactive",
+    "discomfort_s": 36.0,
+    "unresolved": 0,
+    "first_response_s": 0.0,
+    "time_to_comfort_s": 6.0,
+    "passenger_ops": 1,
+    "agent_actions": 26,
+    "setpoint_changes": 6
+  },
+  {
+    "scenario": "hot_sun",
+    "mode": "passive",
+    "discomfort_s": 147.0,
+    "unresolved": 0,
+    "first_response_s": 30.0,
+    "time_to_comfort_s": 73.5,
+    "passenger_ops": 3,
+    "agent_actions": 0,
+    "setpoint_changes": 0
+  },
+  {
+    "scenario": "cold_morning",
+    "mode": "proactive",
+    "discomfort_s": 55.0,
+    "unresolved": 0,
+    "first_response_s": 0.0,
+    "time_to_comfort_s": 9.2,
+    "passenger_ops": 1,
+    "agent_actions": 30,
+    "setpoint_changes": 7
+  },
+  {
+    "scenario": "cold_morning",
+    "mode": "passive",
+    "discomfort_s": 340.0,
+    "unresolved": 0,
+    "first_response_s": 30.0,
+    "time_to_comfort_s": 170.0,
+    "passenger_ops": 6,
+    "agent_actions": 0,
+    "setpoint_changes": 0
+  },
+  {
+    "scenario": "air_quality",
+    "mode": "proactive",
+    "discomfort_s": 4.0,
+    "unresolved": 0,
+    "first_response_s": 1.0,
+    "time_to_comfort_s": 4.0,
+    "passenger_ops": 0,
+    "agent_actions": 4,
+    "setpoint_changes": 0
+  },
+  {
+    "scenario": "air_quality",
+    "mode": "passive",
+    "discomfort_s": 75.0,
+    "unresolved": 0,
+    "first_response_s": 30.0,
+    "time_to_comfort_s": 75.0,
+    "passenger_ops": 1,
+    "agent_actions": 0,
+    "setpoint_changes": 0
+  },
+  {
+    "scenario": "hot_crowded",
+    "mode": "proactive",
+    "discomfort_s": 40.0,
+    "unresolved": 0,
+    "first_response_s": 0.8,
+    "time_to_comfort_s": 8.0,
+    "passenger_ops": 0,
+    "agent_actions": 16,
+    "setpoint_changes": 6
+  },
+  {
+    "scenario": "hot_crowded",
+    "mode": "passive",
+    "discomfort_s": 166.0,
+    "unresolved": 0,
+    "first_response_s": 30.0,
+    "time_to_comfort_s": 83.0,
+    "passenger_ops": 3,
+    "agent_actions": 0,
+    "setpoint_changes": 0
+  }
+]

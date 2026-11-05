@@ -1,0 +1,456 @@
+# 智能座舱主动服务系统 MVP
+
+消息链路"传感器 → 智能体 → 仲裁器 → 执行器 / HMI"已经跑通，并接入了摄像头驾驶员监测、语音转写、乘客表情识别、云端大模型和主动服务。车内环境传感器和雷达仍由仿真器产生；驾驶员状态可以用仿真数据，也可以在网页中开启摄像头，或通过命令行 `--dms` 接入。
+
+![首页](docs/screenshots/home.png)
+
+## 功能一览
+
+| 方向 | 功能 |
+|---|---|
+| 多智能体协同 | 环境调节、安全预警、乘客需求、驾驶员监测、智能助手各自独立运行，只通过 MQTT 发请求；仲裁器按 安全 > 驾驶员状态 > 乘客指令 > 舒适调节 统一裁决，按设置项占用（可用 `hold_s` 缩短），每次裁决写入 SQLite |
+| 智能助手（ReAct） | 多轮"模型判断 → 调用工具 → 执行 → 观察结果 → 再判断"，最多 4 轮；工具的观察结果里带有仲裁器的裁决（已执行 / 被谁占用而拒绝 / 需要乘客确认），模型据此调整做法；云端大模型不可用时用本地规则走同样的链路 |
+| 边云混合 | 边缘：MediaPipe 驾驶员监测、faster-whisper 语音转写、ONNX 表情识别；云端：OpenAI 兼容大模型（DeepSeek / 通义千问），超时 5 秒、断网自动降级 |
+| 主动服务 | 环境智能体自动调温（双温区、带滞回）、换气；乘客表情触发主动推荐；低风险操作直接执行可撤销，偏好类操作发推荐卡片；从确认 / 拒绝中学习偏好温度 |
+| 驾驶员安全 | 四级疲劳（正常 / 轻度 / 中度 / 重度或闭眼），结合连续闭眼时长、PERCLOS、哈欠次数、握力；中文语音播报（同一级别有冷却）；分心时碰撞预警阈值放大 1.4 倍 |
+| HMI | 车机风格：左侧导航、顶部状态栏、底部常驻双温区空调条；首页 / 座舱环境 / 智能助手 / 安全与驾驶员 / 数据日志五个页面，1280×720 不滚动，窄屏降级为单列 |
+
+界面的布局思路（左侧导航栏、底部常驻空调条、助手页"对话 + 工具调用轨迹"）参考了 [DrivePilot-Cockpit](https://github.com/WaitsKid/DrivePilot-Cockpit)。该项目是非商业许可，本项目没有使用它的任何代码、图片、图标或音频，界面、图标和交互都是自己实现的。
+
+## 目录结构
+
+```
+cockpit-mvp/
+├── docker-compose.yml        # Mosquitto broker（1883 给 Python，9001 WebSocket 给 HMI）
+├── mosquitto/mosquitto.conf
+├── backend/
+│   ├── requirements.txt       # 基础依赖（消息链路 + 仿真）
+│   ├── requirements-dms.txt   # 第三步：MediaPipe、OpenCV
+│   ├── requirements-edge.txt  # 第四步：FastAPI、faster-whisper、ONNX Runtime、EmotiEffLib
+│   ├── requirements-speech-emotion.txt # 可选：Wav2Vec2 / RAVDESS 语音情绪
+│   ├── models/                # 下载的模型文件（不进 git）
+│   ├── cockpit/
+│   │   ├── protocol.py       # MQTT 主题、优先级、设备定义（所有智能体共用）
+│   │   ├── bus.py            # 智能体基类：连接、订阅分发、定时任务、在线状态
+│   │   ├── arbiter.py        # 仲裁器：按优先级裁决所有设备操作请求
+│   │   ├── recorder.py       # 把传感器数据、事件、决策、推荐反馈写入 SQLite，并更新偏好
+│   │   ├── preference.py     # 偏好学习（偏好温度指数滑动平均等）
+│   │   ├── cloud_llm.py      # 云端大模型配置（OpenAI 兼容接口）+ 断网时的本地兜底规则
+│   │   ├── agent_react.py    # 智能助手：ReAct 多轮工具调用（工具白名单、护栏、本地规则模拟）
+│   │   ├── simulator.py      # 传感器仿真器 + 演示场景脚本
+│   │   ├── run_all.py        # 一键启动全部进程
+│   │   ├── edge/server.py    # 边缘推理服务：/dms/ws 驾驶员、/asr 语音、/emotion/face 表情
+│   │   ├── edge/dms.py       # 浏览器逐帧 DMS：独立标定、复用疲劳与分心状态机
+│   │   ├── edge/speech_emotion.py # 本地八类语音情绪模型加载和推理
+│   │   ├── edge/audio.py     # 转写 / 情绪 / 训练共用的音频解码与裁剪
+│   │   └── agents/
+│   │       ├── environment.py    # 环境调节智能体（目标温度来自学到的偏好）
+│   │       ├── safety.py         # 安全预警智能体（TTC）
+│   │       ├── passenger.py      # 乘客需求：本地规则、智能助手入口、表情触发的主动服务、推荐反馈
+│   │       └── driver_monitor.py # 驾驶员状态监测：摄像头 + MediaPipe（EAR / PERCLOS / MAR / 头部姿态 / 视线 / 握力）
+│   └── tests/                 # 单元测试（pytest）
+├── hmi/                      # Vue 3 + Vite + mqtt.js 车载界面；broker.js 是无 Docker 时用的本地 MQTT broker
+├── experiments/              # 第六步：训练、导出、量化、时延对比、主动 vs 被动实验
+└── docs/screenshots/         # 界面截图
+```
+
+## 运行
+
+需要 Python 3.10+、Node.js 20.19+。本机已经配置好 `backend/.venv`（Python 3.12）和 HMI 依赖（`hmi/node_modules`）。在新电脑上先按下列命令安装依赖。
+
+**1. 启动 MQTT broker**（三选一）
+
+```bash
+cd hmi && npm run broker               # 项目自带的本地 broker（不需要 Docker，首次先 npm ci）
+docker compose up -d                   # 或用 Docker 跑 Mosquitto
+mosquitto -c mosquitto/mosquitto.conf  # 或本机安装的 Mosquitto
+```
+
+**2. 启动后端（所有智能体 + 仿真器）**
+
+```bash
+cd backend
+# 新环境：python3.12 -m venv .venv && source .venv/bin/activate && pip install -r requirements-edge.txt
+source .venv/bin/activate              # Windows PowerShell: .venv\Scripts\Activate.ps1
+python -m cockpit.run_all --scenario demo
+```
+
+`--scenario` 可选 `baseline`、`fatigue`、`cold_conflict`、`air_quality`、`collision`、`distracted_collision`、`demo`（依次播放全部场景，约 3 分钟）。也可以在 HMI 顶部点按钮切换场景。
+
+**3. 启动边缘推理服务**（网页驾驶员摄像头、乘客表情、语音转写）
+
+```bash
+cd backend && source .venv/bin/activate
+python -m cockpit.edge.server          # http://127.0.0.1:8000，接口文档在 /docs
+```
+
+**4. 启动 HMI**
+
+```bash
+cd hmi
+npm run dev
+```
+
+浏览器打开 http://localhost:5173 （按 1280×720 车机屏设计）。broker 不在本机时用 `?broker=ws://<IP>:9001` 指定，边缘推理服务不在本机时用 `?edge=http://<IP>:8000`。先在页面上点一下，预警提示音才能播放（浏览器限制）。首次使用摄像头或麦克风时需要允许浏览器权限。
+
+**在网页里使用两个摄像头功能**
+
+- **安全与驾驶员 → 打开驾驶员摄像头**：选择设备后开启，正视镜头并保持睁眼 3 秒完成标定；随后实时显示 EAR、PERCLOS、闭眼时间、头部姿态及疲劳 / 分心状态。调整摄像头位置后点“重新标定”。
+- **座舱环境 → 打开乘客摄像头**：每次识别结束后间隔 2 秒再采样，显示表情、置信度及推理耗时。首次识别可能需要下载 EmotiEffLib 模型。识别异常会显示原因并自动重试。
+- 两个入口都支持选择和刷新摄像头。同一设备会共享采集，关闭其中一个不影响另一个；只有一台摄像头时，两种算法分析的是同一个画面。分别监测主驾和乘客时请选择各自的设备。
+- 切换页面后监测继续运行，回到对应页面点“关闭摄像头”结束。刷新、关闭页面或设备断开时释放采集；连接中可以点“取消连接”。画面发送给 `edge` 配置的服务处理，不保存录像。
+- 网页 DMS 运行时，仿真器自动暂停驾驶员状态发布；关闭时恢复，断网时最多等待约 8 秒恢复（5 秒心跳租期 + 3 秒发布间隔）。环境和雷达仿真继续运行。此模式用普通 `run_all` 启动，**不要同时加 `--dms`**，后者会在 Python 进程里另行打开摄像头。
+- 摄像头页面必须通过 **localhost 或 HTTPS** 访问；直接使用局域网 HTTP IP 地址时浏览器会禁用摄像头。HTTPS 部署需要将 `edge` 配成 HTTPS（DMS 自动使用 WSS），MQTT 配成 WSS，并配置反向代理允许 WebSocket 升级。
+- 未连接 MQTT 时仍可看到识别结果，并显示“当前仅显示识别结果”；此时识别结果不会触发座舱智能体联动。边缘服务未启动、没有摄像头、权限被拒或设备被占用时，页面会显示具体提示。
+
+人脸关键点模型与依赖安装见下方。网页 DMS 接口为 `WS /dms/ws`，一条连接对应一次独立标定；每次发送一张 JPEG，收到 JSON 结果后再发下一帧。发送文本 `calibrate` 重新标定。每个边缘服务进程只接受一个驾驶员监测连接；无帧 5 秒后释放会话。`POST /emotion/face` 用于乘客表情，`GET /health` 返回 `dms_active` 和模型状态。
+
+**接入真实摄像头的驾驶员监测（第三步）**
+
+先下载 MediaPipe 人脸关键点模型（约 3.6 MB，边缘推理服务的人脸检测也用它）：
+
+```bash
+cd backend
+mkdir -p models
+curl -L -o models/face_landmarker.task \
+  https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task
+```
+
+然后用 `--dms` 启动（仿真器会自动加 `--no-driver`，不再模拟驾驶员状态）：
+
+```bash
+python -m cockpit.run_all --scenario baseline --dms --dms-source 0 --dms-preview
+# 单独调试：不连 MQTT，弹窗显示指标，30 秒后退出并把结果写到 JSONL
+python -m cockpit.agents.driver_monitor --source 0 --no-mqtt --preview --duration 30 --log data/dms_run.jsonl
+```
+
+`--source` 可以是摄像头编号或视频文件。启动后前 3 秒请正视前方，用于标定头部姿态和睁眼时的 EAR（闭眼阈值取标定值 × 0.7）。macOS 第一次使用摄像头时，要在 系统设置 → 隐私与安全性 → 摄像头 中允许终端（或你使用的 IDE）访问。如果低头时 pitch 显示为负数，加 `--pitch-sign -1`。
+
+判定规则（`driver_monitor.py` 里的 `DriverStateMachine`，参数在 `DmsConfig`）：
+
+| 级别 | 条件 | 提醒 |
+|---|---|---|
+| asleep | 连续闭眼 ≥ 1.5 s | urgent（红色告警 + 蜂鸣） |
+| tired | 疲劳评分 ≥ 0.4。评分 = 0.6 × min(1, PERCLOS/0.15) + 0.15 × 哈欠（2 分钟内 2 次记满）+ 0.1 × 点头（60 秒内 2 次记满）+ 0.15 × 双手脱离方向盘（握力 < 5 N 持续 3 s） | reminder |
+| distracted | 偏头 > 30°、持续低头 > 25°、视线偏离或检测不到人脸，持续 ≥ 2 s | reminder |
+
+级别升高立即生效，降低需要持续 3 秒，避免眨眼或短暂转头导致级别来回跳。PERCLOS 窗口为 60 秒，数据不足 10 秒时不参与评分。
+
+**云端大模型（第四步）**
+
+模糊请求（如"有点闷，想安静一会儿"）在后台调用 OpenAI 兼容接口，返回的动作只允许 `protocol.DEVICES` 里的设备，取值会被截断到合法范围，超时 5 秒。没有配置 key、超时或出错时自动退回本地兜底规则。结果以推荐卡片的形式出现在 HMI 右下角，标明来源（云端大模型 / 本地兜底规则），乘客确认后才执行。
+
+```bash
+export LLM_API_KEY=sk-...                                   # 默认 DeepSeek（deepseek-chat）
+# 通义千问：
+export LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1 LLM_MODEL=qwen-plus
+python -m cockpit.cloud_llm 有点闷，想安静一会儿               # 单独测试
+```
+
+**边缘推理服务的模型**
+
+- 语音转写：faster-whisper，默认 `tiny` + `int8`（环境变量 `ASR_MODEL`、`ASR_COMPUTE_TYPE`），首次使用时从 Hugging Face 下载。`/asr?engine=sensevoice` 可切换到 SenseVoice（需要另外 `pip install funasr torch torchaudio`）。
+- 模型下载过一次后会缓存（Hugging Face 缓存在 `~/.cache/huggingface`），之后可以设 `HF_HUB_OFFLINE=1` 离线启动。如果本机代理（`https_proxy`）不通，下载前先 `env -u https_proxy -u http_proxy ...` 绕过。
+- 本机实测（Tingting 合成语音）：faster-whisper tiny 转写一句 1.4–2.2 秒的话约 0.1 秒；tiny 会把同音字认错（如"闷"→"问"），需要更准时可设 `ASR_MODEL=small`。
+- 表情识别：人脸框来自上面的 `face_landmarker.task`；分类默认用 EmotiEffLib 的 ONNX 模型（首次使用时下载到 `~/.emotiefflib`）。本轮训练好的模型可在 `backend/` 下用 `EMOTION_BACKEND=onnx EMOTION_ONNX=models/emotion_mvit_xxs_128.onnx` 加载。
+
+**运行测试**
+
+```bash
+cd backend && source .venv/bin/activate
+python -m pytest tests
+# 前端摄像头共享、释放与权限恢复测试
+cd ../hmi && npm test
+```
+
+## RAVDESS 语音情绪：训练和接口
+
+接口为 `POST /emotion/speech`，使用预训练 Wav2Vec2 在 RAVDESS 上微调，与语音转写 `/asr` 分开。八类为 `neutral / calm / happiness / sadness / anger / fear / disgust / surprise`，顺序对应 RAVDESS 文件名的 01–08；保留 calm，不与人脸表情的 contempt 混用。
+
+**安装与训练**（以下命令均从项目根目录运行）：
+
+```bash
+backend/.venv/bin/python -m pip install -r backend/requirements-speech-emotion.txt
+# 将 Audio_Speech_Actors_01-24.zip 解压到 experiments/data/ravdess/，保留 Actor_01…Actor_24 目录
+backend/.venv/bin/python experiments/train_speech_emotion.py \
+  --data experiments/data/ravdess \
+  --out experiments/runs/ravdess_wav2vec2 \
+  --epochs 10 --batch-size 4 --lr 1e-5
+```
+
+默认下载 `facebook/wav2vec2-base` 预训练编码器，冻结底层卷积特征编码器，微调 Transformer 和分类头；自动选择 CUDA / MPS / CPU，也可指定 `--device cpu`。冻结整个编码器、仅训练分类头的基线可加 `--head-only --lr 1e-3`；离线时将 `--base-model` 指向已下载的本地 Wav2Vec2 目录。输出目录非空时拒绝覆盖。
+
+- **演员划分**：默认训练 01–16，验证 17–20，测试 21–24，同一演员不跨集合；可用 `--train-actors`、`--val-actors`、`--test-actors` 指定范围或逗号分隔编号。三个集合均需覆盖八类。重复录音编号、演员重叠或错误文件名会报错。只读取 `03-01-*.wav`（audio-only speech），排除歌曲。
+- **预处理**：PyAV 解码为 16 kHz 单声道，默认最多使用居中的 8 秒。训练和推理共用裁剪代码及保存的特征提取器。`--max-seconds` 写入模型元数据；静音或短于 0.25 秒的片段会报错。
+- **评估**：使用训练集类别频率加权损失，按验证集 macro-F1 保存最佳模型，模型选定后才评估保留测试演员。报告包含 accuracy、macro-F1、balanced accuracy、每类 precision / recall / F1 / support 和混淆矩阵。
+- **产物**：`best/` 内有 safetensors 权重、配置、特征提取器和 `speech_emotion_meta.json`，边缘服务直接加载。`splits.json` 保存实际文件、演员与类别统计，`history.json` 保存逐轮记录，`metrics.json` 保存验证和测试指标。
+
+**启动与调用**：
+
+```bash
+SPEECH_EMOTION_MODEL="$PWD/experiments/runs/ravdess_wav2vec2/best" \
+  backend/.venv/bin/python -m uvicorn cockpit.edge.server:app --app-dir backend --port 8000
+
+curl -X POST 'http://127.0.0.1:8000/emotion/speech?seat=front_passenger&publish_result=false' \
+  -F 'audio=@experiments/data/ravdess/Actor_01/03-01-01-01-01-01-01.wav'
+```
+
+上传字段为 `audio`，支持 WAV / WebM / Ogg / MP3 等 PyAV 可解码格式；限制 10 MB、解码后 30 秒。超过模型窗口时按训练相同策略居中裁剪，响应的 `truncated`、`audio_s`、`used_audio_s` 说明实际使用范围。结果还包括八类分数、最高分类和置信度、采样率、模型来源及解码 / 加载 / 推理 / 总耗时。
+
+`seat` 为 `driver/front_passenger/rear_left/rear_right`。默认发布到 `cabin/state/passenger_speech_emotion`；`publish_result=false` 仅返回 HTTP 结果。该主题独立于原有表情联动，适合先开展语音实验。推理在线程池执行，不阻塞驾驶员摄像头；请求结束时清理临时音频。
+
+模型按需在本地 CPU 加载，推理时不下载模型。`GET /health` 的 `speech_emotion` 字段返回配置、目录存在和加载状态。未配置模型或缺依赖返回 503；空音频、损坏 / 静音 / 过短 / 过长音频或非法 seat 返回 400，上传超限返回 413。
+
+数据来源：[RAVDESS 官方页](https://zenodo.org/records/1188976)，只需 `Audio_Speech_Actors_01-24.zip`。这是英语表演式情绪语音；中文车内语音及真实噪声场景应另设测试集，RAVDESS 分数不等同于中文座舱效果。预训练流程参考 [Hugging Face 音频分类文档](https://huggingface.co/docs/transformers/tasks/audio_classification)。
+
+自动测试使用极小随机模型和合成波形，已验证“训练 → 保存 → API 加载 → 推理”的产物兼容性；测试用权重未作为可用情绪模型安装，也没有报告完整 RAVDESS 的训练精度。
+
+## 智能助手（ReAct 多轮工具调用）
+
+![智能助手](docs/screenshots/assistant.png)
+
+```
+乘客："有点闷，想安静一会儿"
+  → 第 1 轮 get_cabin_state            读取设备、传感器、驾驶员 / 乘客状态
+  → 第 2 轮 request_action air_mode=fresh   仲裁器：无变化（已经是外循环）
+           request_action fan=7            仲裁器：拒绝，被环境调节（驾驶员状态）占用，剩余 51 秒
+           recommend volume=4              已发推荐卡片（音量是偏好设置，乘客没明确说）
+  → 最终回复："当前已经是外循环。风量调到 7 档（驾驶员状态优先，暂不能调整）。建议音量调到 4，请在推荐卡片上确认。"
+```
+
+- 代码：`backend/cockpit/agent_react.py`，入口在乘客需求智能体：HMI 智能助手页的提问（`cabin/agent/ask`），以及本地规则解析不了的模糊语音 / 文字。
+- 工具白名单（OpenAI tools / JSON Schema）：`get_cabin_state`、`request_action(device, action, value)`、`recommend(actions, reason)`。参数按 `protocol.DEVICES` 校验，非法参数返回 `invalid`。
+- `request_action` 以 `source=assistant`、乘客指令优先级发给仲裁器，并等待同一 `request_id` 的裁决（最多 2 秒），把"已执行 / 无变化 / 被谁占用而拒绝"原样作为观察结果交回模型。智能助手调温度时按体感类指令只占用 30 秒。
+- 护栏：温度、音乐、音量属于偏好设置（`protocol.PREFERENCE_SETTINGS`），只有乘客话里明确提到时才能直接执行，否则返回 `needs_confirmation`，模型要改用 `recommend` 发推荐卡片；同一次对话里同一设置项只请求一次，避免被拒后反复重试。
+- 最多 4 轮、总时限 30 秒，可取消（新提问或 `cabin/agent/cancel`）；每一步发布到 `cabin/agent/trace`，只包含工具名、参数、观察结果和最终回复，不包含模型的隐藏推理。
+- 配置了 `LLM_API_KEY` 时用云端大模型的 tool calling；没有 key 或云端出错时切换到 `LocalRuleLLM`，用本地规则走同样的多轮链路（读状态 → 明确指令拆句后逐条请求 / 模糊需求按兜底规则拆成直接执行和推荐 → 被护栏退回的改发推荐 → 根据观察结果总结），方便离线演示。
+
+## 双温区空调
+
+`hvac` 有 `set_temp`（主驾温区）和 `set_temp_passenger`（副驾温区，后排跟随副驾）两个设置项，仲裁器按设置项分别占用。仿真器里两个温区各自向设定温度靠近，之间有热交换。
+
+- 乘客说"有点冷 / 有点热""调到 26 度"时，调说话人所在的温区；话里说了"主驾 / 副驾 / 两边"时按话里的。
+- 环境智能体给两个温区各自做滞回调节，风量两区共用；驾驶员疲劳时只给主驾温区降温。
+- 偏好温度分主驾 / 副驾两项（`target_temp`、`target_temp_passenger`）。
+
+## 驾驶员分级提醒
+
+| 级别 | 条件（`protocol.fatigue_grade`） | HMI |
+|---|---|---|
+| 0 正常 | 评分 < 0.2，没有哈欠 | — |
+| 1 轻度疲劳 | 评分 ≥ 0.2，或窗口内打过哈欠 | 蓝色提示条，语音"您有些疲劳了，请注意休息" |
+| 2 中度疲劳 | 评分 ≥ 0.4（PERCLOS、哈欠、点头、脱手加权） | 黄色提示条，语音建议休息；环境智能体降主驾温度、加大风量、调亮灯光 |
+| 3 重度 / 闭眼 | 连续闭眼 ≥ 1.5 s，或评分 ≥ 0.7 | 红色浮层 + 屏幕红框 + 蜂鸣，紧急语音（会打断其他播报） |
+
+语音用浏览器 `speechSynthesis`（中文），同一条提醒 20 秒内不重复（重度 8 秒），顶部"播报开 / 关"可以关闭。分心时提示"请注意前方道路"。DMS 和仿真器都会发布 `fatigue_grade`。
+
+![安全与驾驶员](docs/screenshots/safety.png)
+
+## 界面截图
+
+| 座舱环境 | 数据日志 |
+|---|---|
+| ![座舱环境](docs/screenshots/cabin.png) | ![数据日志](docs/screenshots/logs.png) |
+
+截图在本机 1280×720 下用无头 Chrome 截取，场景为"疲劳驾驶"，加上模拟的乘客表情和两次智能助手提问。
+
+## 消息协议
+
+| 主题 | 发布者 → 订阅者 | 内容 |
+|---|---|---|
+| `cabin/sensor/<name>` | 仿真器 → 各智能体 | `cabin_temp`（`{value, driver, passenger}` 双温区）、`humidity`、`co2`、`ambient_light`、`seat_occupancy`、`steering_grip`、`front_radar` |
+| `cabin/state/driver` | 驾驶员监测（或仿真器）→ 环境、安全、HMI | `{level: normal/distracted/tired/asleep, fatigue_grade: 0–3, fatigue_label, score, perclos, ear, mar, yaw, pitch, infer_ms, alert, simulated}` |
+| `cabin/dms/status` | 网页驾驶员监测 → 仿真器、HMI | `{active, calibrating, source: browser, session_id}`；有效帧心跳，暂停 / 恢复仿真驾驶员 |
+| `cabin/state/passenger` | 乘客需求 → HMI | `{text, intent, actions, needs_cloud}` |
+| `cabin/alert/safety` | 安全预警 → HMI | `{level: none/warning/critical, ttc_s, warn_ttc_s, critical_ttc_s}` |
+| `cabin/input/utterance` | HMI 输入框 / 边缘推理服务 /asr → 乘客需求 | `{text, source}` |
+| `cabin/state/passenger_emotion` | 边缘推理服务 /emotion/face → 乘客需求、HMI | `{emotion, confidence, scores, face, infer_ms}` |
+| `cabin/state/passenger_speech_emotion` | 边缘推理服务 /emotion/speech → 语音情绪订阅方 | `{emotion, confidence, scores, modality: speech, seat, audio_s, infer_ms}`；保留 calm 类别，独立于表情联动 |
+| `cabin/agent/ask` | HMI 智能助手页 → 乘客需求 | `{text, seat}` |
+| `cabin/agent/trace` | 乘客需求（智能助手）→ HMI、记录器 | 每一步：`{session_id, type: user/tool_call/observation/fallback/final, round, tool, args, observation, text, source}` |
+| `cabin/agent/cancel` | HMI → 乘客需求 | 取消正在进行的对话 |
+| `cabin/hmi/recommend` | 乘客需求 → HMI、记录器 | 推荐卡片 `{recommendation_id, kind, title, text, actions, source: cloud/fallback/rules}` |
+| `cabin/hmi/notice` | 乘客需求 → HMI | 已自动执行的低风险操作 `{notice_id, title, text, undo_s}` |
+| `cabin/hmi/feedback` | HMI → 乘客需求、记录器 | `{recommendation_id, accepted}` 或 `{notice_id, undo}` |
+| `cabin/state/preference` | 记录器（retained） | 学到的偏好 `{preferences: {target_temp, playlist, accept.*, reject.*}}` |
+| `cabin/cmd/request/<device>` | 各智能体 → 仲裁器 | `{request_id, source, priority, device, action, value, reason, ts}` |
+| `cabin/cmd/exec/<device>` | 仲裁器 → 执行器、HMI | 最终执行的操作 |
+| `cabin/decision` | 仲裁器 → 记录器、HMI | 每次裁决的结果、原因、被谁拦截或覆盖了谁 |
+| `cabin/device/state` | 仲裁器（retained） | 设备当前状态和占用情况 |
+| `cabin/agent/status/<name>` | 各智能体（retained + 遗嘱） | 在线状态 |
+| `cabin/sim/control`、`cabin/sim/status` | HMI ↔ 仿真器 | 切换场景、场景旁白 |
+| `cabin/sim/reset` | 仿真器 → 仲裁器 | 场景重置时清空占用，避免上一个场景影响下一个（仅演示用） |
+
+智能体之间**不直接控制设备**，一律发请求给仲裁器，由仲裁器统一下发。
+
+## 仲裁规则
+
+优先级从高到低：安全（safety）> 驾驶员状态（driver_state）> 乘客指令（passenger_explicit）> 舒适调节（comfort_auto）。
+
+1. 请求不合法（未知设备、动作或优先级，或取值类型不对）或超过 5 秒才到达，直接拒绝。
+2. 一个请求执行后，会在一段时间内"占用"这个设置项（安全 30 秒、驾驶员状态 60 秒、乘客指令 120 秒、舒适调节不占用）。占用期间，**其他**智能体更低优先级的请求会被拒绝；同级或更高优先级的请求可以覆盖，同级时以新请求为准。智能体可以随时更新自己占用的设置项。
+3. 请求可以带可选字段 `hold_s`，把占用时长缩短到 min(hold_s, 该优先级默认值)，不能延长；实际占用秒数写进决策记录（`decision_log.hold_s`）。乘客说"有点冷 / 有点热"这类体感指令时每次只调 1℃，并带 `hold_s=30`；"调到 26 度""调高两度"这类明确数值的指令仍占用 120 秒。云端 / 兜底规则的推荐被确认后，其中的温度调整也按体感类处理（30 秒）。
+4. 数值超出设备范围时截断到合法范围（如空调 16–30℃）。
+5. 每次裁决都会记录来源、优先级、原因、实际占用时长，以及被谁拦截或覆盖了谁，写入 SQLite 的 `decision_log` 表。
+
+占用是按设置项计算的：乘客调了空调温度，不影响环境智能体切换内外循环。
+
+## 演示场景
+
+| 场景 | 现象 |
+|---|---|
+| 疲劳驾驶 | 驾驶员状态变为疲劳 → 环境智能体以"驾驶员状态"优先级降温 2℃、加大风量、调亮灯光 → HMI 弹出疲劳提醒 |
+| 冲突仲裁 | 车内晒热，环境智能体降温；副驾说"有点冷"→ 乘客指令升温 1℃ 并占用 30 秒（体感指令）→ 这 30 秒内环境智能体的降温请求被拒绝，日志里能看到被谁拦截；30 秒后环境智能体重新接手 |
+| 空气质量 | 四人乘车、内循环，CO₂ 超过 1000 ppm → 切外循环并加大风量，CO₂ 回落后恢复内循环 |
+| 碰撞预警 | 前车急刹，TTC ≤ 4 s 时预警，≤ 2.5 s 时红色告警并预紧安全带，风险解除后释放 |
+| 分心 + 碰撞 | 驾驶员分心时阈值放大 1.4 倍（5.6 s / 3.5 s），预警明显提前 |
+
+HMI 右上角的输入框可以随时输入乘客的话（如"空调调高两度""风太大了""打开座椅加热"），由乘客需求智能体在本地解析执行。"有点闷，想安静一会儿"这类模糊请求会标记为需要云端理解，第四步接入大模型后处理。
+
+**主动服务（第五步）**
+
+| 情况 | 处理 |
+|---|---|
+| 乘客表情持续 6 秒为生气 / 烦躁 / 不耐烦 | 灯光是低风险操作，直接调暗到 30%，HMI 右下角提示，可在 2 分钟内撤销；轻音乐和音量涉及偏好，发推荐卡片 |
+| 乘客表情持续低落 | 推荐轻音乐 |
+| 模糊请求经云端理解后 | 推荐卡片，确认后以乘客指令（passenger_explicit）执行 |
+| 乘客确认 / 拒绝推荐 | 写入 `user_feedback`；确认调温时偏好温度按指数滑动平均（新值权重 0.3）更新，乘客明确调温也会更新；环境智能体每 30 秒读取偏好温度替代固定 24℃ |
+
+同一种情绪触发后冷却 5 分钟，被拒绝后冷却 10 分钟。低风险设置项在 `protocol.LOW_RISK_SETTINGS` 里配置。
+
+**现场演示**：在「座舱环境 → 乘客表情 → 主动服务」选择「演示模式」。8 秒内最近 3 次识别中，2 次属于生气 / 烦躁 / 不耐烦 / 低落即可触发，允许不同负面表情切换，以及中间一次中性或未检测到人脸；当前这次仍须为负面情绪。每次识别结束后间隔 2 秒采样，通常两次负面识别即可看到推荐。演示模式统一冷却 10 秒，拒绝后 20 秒，界面显示识别计数与剩余冷却。
+
+演示模式下点击「重置演示」，会清空识别计数、冷却以及本轮情绪推荐 / 提示卡片，并通过仲裁器关闭音乐、将灯光恢复到 70%。设备完成复位后重新采集表情，即可再次演示调暗灯光和音乐推荐，无需手动关闭音乐或处理旧卡片；复位失败会在界面显示原因，点击按钮可重试。其他来源的推荐不受影响。常规模式的「重置触发」只清空计数与冷却。切回「常规模式」恢复原规则；后端重启后默认使用常规模式。
+
+## SQLite 数据
+
+默认写到 `backend/data/cockpit.db`，可用环境变量 `COCKPIT_DB` 改路径。
+
+| 表 | 内容 |
+|---|---|
+| `sensor_log` | 全部传感器数据 |
+| `event_log` | 驾驶员状态、乘客意图和表情、安全预警、语音输入、场景切换、推荐和提示 |
+| `decision_log` | 每次仲裁决策（含请求时间和裁决时间，可以统计时延） |
+| `user_feedback` | 每次推荐的确认 / 拒绝（含推荐内容） |
+| `preference` | 学到的偏好：`target_temp`、`playlist`、各类推荐的接受 / 拒绝次数 |
+
+## 第六步：实验
+
+依赖：`pip install -r experiments/requirements.txt`（PyTorch、timm、onnx）。以下命令都在项目根目录、激活 `backend/.venv` 后执行。
+
+**数据集规划（2026-11-02 确定，七个数据集）**
+
+数据统一放在 `experiments/data/`，不进 git。下表是待执行的数据整理和评估方案，不表示已经下载、标注或训练完成。Kaggle 数据集使用自己的账号下载。
+
+| 数据集及入口 | 本项目用途 | 训练 / 验证 / 测试安排 | 规划目录 |
+|---|---|---|---|
+| [Revitsone-5class](https://www.kaggle.com/datasets/robinreni/revitsone-5class) | MobileViT 五类驾驶员行为分类 | 约 70% 训练、15% 验证、15% 测试；优先按驾驶员或源视频分组 | `experiments/data/revitsone/{train,val,test}/<类别>/` |
+| [RAVDESS](https://zenodo.org/records/1188976) | Wav2Vec2 八类语音情绪；只需 Audio_Speech 包 | 演员 01–16 训练（960 条）、17–20 验证（240 条）、21–24 测试（240 条）；已写入语音训练脚本 | `experiments/data/ravdess/Actor_01/` 至 `Actor_24/` |
+| [Driver Drowsiness Dataset（DDD）](https://www.kaggle.com/datasets/ismailnasri20/driver-drowsiness-dataset-ddd) | 疲劳静态图片的辅助检查和演示 | 目前不训练疲劳分类模型；来源无法追溯的图片不参与正式阈值选择或测试 | `experiments/data/ddd/raw/` |
+| [FER2013 图片文件夹版](https://www.kaggle.com/datasets/msambare/fer2013) | MobileViT 七类人脸表情分类 | 保留下载包的 test；从 train 按类别分层划出 20% 作为 val，其余训练 | `experiments/data/fer2013/{train,val,test}/<类别>/` |
+| [MAC-SLU 下载](#mac-slu-下载) | 中文座舱指令理解和语音链路测试 | 保留原有 train/dev/test；train 用于开发或微调，dev 调规则 / 提示词，test 最终评估 | `experiments/data/mac_slu/label/`、`experiments/data/mac_slu/audio_test/` |
+| [UTA-RLDD](https://sites.google.com/view/utarldd/home) | EAR / PERCLOS / 连续闭眼等疲劳规则的主评估视频 | 不训练神经网络；按官方五折受试者分组，先固定 4 折校准、1 折测试 | `experiments/data/uta_rldd/raw/`，另保存受试者划分清单 |
+| [YawDD（可用 DOI 入口）](https://doi.org/10.21227/e1qm-hb90) | 哈欠检测专项：MAR 与持续张口时间的校准、误报和漏报评估 | 当前规则方案不训练模型；人工标注后按受试者约 70% 校准、30% 测试，保持说话 / 普通张嘴等负例 | `experiments/data/yawdd/raw/`，另规划 `annotations.csv` 和 `splits.json` |
+
+### MAC-SLU 下载
+
+- 测试中文指令理解时，将约 442 KB 的测试文本和意图标注放入 `experiments/data/mac_slu/label/`。[下载 test_set.jsonl](https://huggingface.co/datasets/Gatsby1984/MAC_SLU/resolve/main/label/test_set.jsonl?download=true)
+- 测试语音转写到指令理解的完整链路时，再下载约 105 MB 的测试音频，解压到 `experiments/data/mac_slu/audio_test/`。[下载 audio_test.tar.gz](https://huggingface.co/datasets/Gatsby1984/MAC_SLU/resolve/main/audio_test.tar.gz?download=true)
+- 开发规则、调提示词或微调时，可另取训练与验证标注，放入 `experiments/data/mac_slu/label/`。[下载 train_set.jsonl](https://huggingface.co/datasets/Gatsby1984/MAC_SLU/resolve/main/label/train_set.jsonl?download=true)、[下载 dev_set.jsonl](https://huggingface.co/datasets/Gatsby1984/MAC_SLU/resolve/main/label/dev_set.jsonl?download=true)
+
+**YawDD 获取与使用**
+
+优先使用已确认可打开的 [DOI 入口](https://doi.org/10.21227/e1qm-hb90)，跳过学校介绍页。实际文件托管在 IEEE DataPort；免费 IEEE 账号登录后下载 `YawDD.rar.gz`（页面列示约 4.94 GB），同时保留 `Participants Information`。报告中使用人脸截图前，检查该表对应受试者的公开展示许可。
+
+原始 YawDD 没有逐帧哈欠标注，不能直接把视频文件名当作每帧真值。正式评估前，人工标注哈欠起止时间，并标出正常、说话 / 唱歌区间；无法确定的区间标为 unknown，不按负例计入评估。建议标注清单字段为 `video,subject_id,start_s,end_s,label`，其中 label 为 `yawn/normal/talking/unknown`。这些标注和划分文件目前是规划项，尚未生成。
+
+先按受试者固定校准和测试划分，再调 MAR 和持续张口阈值；同一人的不同视频、同一段视频的全部帧必须留在同一集合。YawDD 单独报告哈欠事件 precision / recall / F1、漏检数及每分钟误报数，明确预测与真值的事件匹配规则；它的哈欠标签不直接等同于完整疲劳状态标签。
+
+**统一的数据划分约束**
+
+- DDD 的说明称其由 RLDD 视频抽帧并裁剪得到，应与 UTA-RLDD 按同源风险管理。能追溯到源受试者 / 视频的图片必须跟随对应视频进入同一集合；无法追溯时只作辅助演示，避免用 DDD 调参后把 UTA-RLDD 当成完全独立的测试。
+- Revitsone 若没有可用的身份或视频来源信息，用 `prepare_revitsone.py` 按画面近似组重划分，再按类别分层分配；这能减少相邻帧跨集合，但无法保证驾驶员身份互斥。增强、抽帧和裁剪都在划分之后进行，衍生样本继承原集合。
+- 验证集 / 校准集用于选择模型或阈值；测试集只在方案确定后评估，不用测试标签改规则。在线的三秒个体标定应保持统一流程，并与使用标注调整全局阈值分开记录。
+- FER2013 整理后的目录名与服务标签保持一致：`anger/disgust/fear/happiness/neutral/sadness/surprise`，将原来的 angry/happy/sad 改名。没有 contempt 样本时不额外制造该类别。
+- MAC-SLU 先筛选当前支持的空调、风量、灯光和音乐指令；不支持的功能单独评估拒绝行为。自录中文指令可作为额外真实场景测试，RAVDESS 的英语情绪成绩不代替中文效果。
+- 语音脚本和图像分类脚本均支持独立测试评估。YawDD 标注与事件评估、MAC-SLU 适配仍为后续实现项；本轮实验不使用 UTA-RLDD。
+
+**训练 → 导出 → 量化 → 对比**
+
+2026-11-04 已完成 FER2013、Revitsone、RAVDESS 的训练与保留集评估，结果及局限见 [实验记录](experiments/results/2026-11-04-experiments.md)。下列图像命令使用本轮实际运行的 128 像素配置。
+
+```bash
+python experiments/prepare_fer2013.py                 # 生成去重软链接副本；保留原数据
+python experiments/train_classifier.py --data experiments/data/fer2013_clean --model mobilevit_xxs --img-size 128 --grayscale --epochs 15 --batch-size 64 --lr 0.0001 --out experiments/runs/fer_xxs_128
+python experiments/evaluate_classifier.py --ckpt experiments/runs/fer_xxs_128/best.pt --data experiments/data/fer2013_clean
+python experiments/export_onnx.py --ckpt experiments/runs/fer_xxs_128/best.pt --out backend/models/emotion_mvit_xxs_128.onnx
+python experiments/quantize.py --model backend/models/emotion_mvit_xxs_128.onnx      # 线性层动态 int8
+python experiments/bench_latency.py image --fp32 backend/models/emotion_mvit_xxs_128.onnx \
+    --int8 backend/models/emotion_mvit_xxs_128.int8.onnx --data experiments/data/fer2013_clean/test
+python experiments/prepare_revitsone.py                # 生成按视觉近似组划分的软链接副本
+python experiments/train_classifier.py --data experiments/data/revitsone_grouped --model mobilevit_xxs --img-size 128 --epochs 15 --batch-size 64 --lr 0.0001 --out experiments/runs/revitsone_grouped_xxs_128
+python experiments/evaluate_classifier.py --ckpt experiments/runs/revitsone_grouped_xxs_128/best.pt --data experiments/data/revitsone_grouped
+python experiments/bench_latency.py asr --audio experiments/data/asr_zh --model tiny  # whisper fp32 vs int8
+```
+
+`--model` 可换 `mobilevit_xs`、`mobilevit_s`；离线时加 `--no-pretrained`（不下载 ImageNet 预训练权重）。语音对比的目录里放若干 wav 和 `transcripts.txt`（每行"文件名<Tab>参考文本"），输出平均时延、实时率和字错率。结果都追加写入 `experiments/results/bench.jsonl`。
+
+**主动模式 vs 被动模式**
+
+```bash
+python experiments/proactive_vs_passive.py --patience 30 --duration 300
+```
+
+离线快速仿真，不需要 broker：被动模式关闭环境智能体，由仿真乘客在不适（偏离 24℃ 超过 1.5℃ 或 CO₂ > 1000 ppm）持续 N 秒后下指令；主动模式下乘客也会在不适持续时开口。决策和事件写入 `experiments/results/proactive_vs_passive.db`，统计不适总时长、首次响应时间、恢复舒适用时、乘客操作次数和环境智能体改设定温度的次数。本机一次运行的结果（patience 30 s，每个场景 300 s，双温区，已加温度滞回和体感指令短占用；仿真乘客坐副驾，按副驾温区判断冷热）：
+
+| 场景 | 模式 | 不适总时长 s | 首次响应 s | 恢复舒适 s | 乘客操作 | 智能体操作 | 改设定温度 |
+|---|---|---|---|---|---|---|---|
+| 暴晒（2 人） | 主动 | 36 | 0.0 | 6.0 | 1 | 26 | 6 |
+| | 被动 | 147 | 30.0 | 73.5 | 3 | 0 | 0 |
+| 冬天早晨（2 人） | 主动 | 55 | 0.0 | 9.2 | 1 | 30 | 7 |
+| | 被动 | 340 | 30.0 | 170.0 | 6 | 0 | 0 |
+| 空气质量（4 人） | 主动 | 4 | 1.0 | 4.0 | 0 | 4 | 0 |
+| | 被动 | 75 | 30.0 | 75.0 | 1 | 0 | 0 |
+| 暴晒 + 4 人 | 主动 | 40 | 0.8 | 8.0 | 0 | 16 | 6 |
+| | 被动 | 166 | 30.0 | 83.0 | 3 | 0 | 0 |
+
+改成双温区后数字的变化及原因：
+- "改设定温度"现在把两个温区的改动都算上，所以主动模式的次数变多（暴晒 4 → 6，冬天 4 → 7，暴晒 + 4 人 3 → 6），单个温区的改动次数和之前相当。
+- 冬天早晨场景原来只有主驾一人，现在仿真乘客坐在副驾，场景改成 2 人，和之前的数字不能直接比。按类型拆开：被动模式冷 286 秒、闷 54 秒（两种不适同时计时，所以合计 340 秒超过了 300 秒的场景时长），乘客要开口 6 次；主动模式冷 50 秒，另有 5 次 CO₂ 刚过 1000 ppm 的 1 秒短暂不适。
+- 暴晒（2 人）被动模式的 147 秒里，热 98 秒、闷 49 秒：被动模式没有环境智能体切外循环，2 人时 CO₂ 也会超标。
+
+首次响应 0.0 s 表示不适开始的那一秒环境智能体已经在调节。
+
+**温度滞回（已修复）**：之前环境智能体每 2 秒按当前偏差重新计算设定温度，偏差一变就改设定，回到 ±1.0℃ 以内立刻恢复目标温度。现在进入"调节"状态需要偏离 ±1.0℃，调节期间保持设定（只在偏离加大时加码），回到 ±0.3℃ 以内才恢复目标温度。主动模式下修复前后对比：
+
+| 场景 | 改设定温度次数（前 → 后） | 智能体操作（前 → 后） | 不适总时长 s（前 → 后） | 乘客操作（前 → 后） |
+|---|---|---|---|---|
+| 暴晒（2 人） | 7 → 4 | 23 → 20 | 76 → 92 | 2 → 2 |
+| 冬天早晨 | 4 → 4 | 20 → 20 | 66 → 65 | 1 → 1 |
+| 空气质量（4 人） | 0 → 0 | 4 → 4 | 4 → 4 | 0 → 0 |
+| 暴晒 + 4 人 | 12 → 3 | 29 → 13 | 75 → 40 | 2 → 0 |
+
+逐条查看决策日志后发现，暴晒（2 人）场景主动模式里反复出现的不适并不是温度来回振荡：第 30 秒车内 25.6℃（刚超过乘客的 25.5℃ 阈值），仿真乘客说"有点热"，乘客指令把空调一次降 2℃ 到 19℃ 并占用 120 秒，车内被吹到 22℃ 以下变成"冷"，环境智能体的回调请求在占用期内都被仲裁器拒绝，冷了 56 秒后乘客自己又说"有点冷"。加滞回后这个场景的时间点略有变化，不适总时长从 76 秒变成 92 秒。这个问题由下面的"占用时长调整"解决。
+
+**占用时长调整（已修复）**：体感类指令（"有点冷 / 有点热"）从一次调 2℃、占用 120 秒改为一次调 1℃、占用 30 秒（`hold_s=30`），明确数值的指令不变。对比（都已加温度滞回）：
+
+| 场景 | 模式 | 不适总时长 s（前 → 后） | 恢复舒适 s（前 → 后） | 乘客操作（前 → 后） |
+|---|---|---|---|---|
+| 暴晒（2 人） | 主动 | **92 → 36** | 13.1 → 6.0 | 2 → 1 |
+| | 被动 | 119 → 144 | 59.5 → 72.0 | 2 → 3 |
+| 冬天早晨 | 主动 | 65 → 65 | 13.0 → 16.2 | 1 → 1 |
+| | 被动 | 189 → 275 | 94.5 → 137.5 | 3 → 5 |
+| 空气质量（4 人） | 主动 / 被动 | 不变 | 不变 | 不变 |
+| 暴晒 + 4 人 | 主动 | 40 → 40 | 8.0 → 8.0 | 0 → 0 |
+| | 被动 | 138 → 163 | 69.0 → 81.5 | 2 → 3 |
+
+两人 + 强日晒场景：乘客说"有点热"后只降 1℃、占用 30 秒，不再过冲到冷，环境智能体 30 秒后就能接手，不适总时长从 92 秒降到 36 秒，乘客只需开口一次。代价是被动模式（没有环境智能体兜底）下，每句话只调 1℃，乘客要多说几次才能达到舒适，不适时间也更长。这反过来说明体感指令的小步长需要主动调节配合；如果要兼顾纯被动的场景，可以让体感指令的步长随车内温度偏离程度变化（偏离大时一次调 2℃）。
+
+## 后续步骤
+
+1. ~~消息链路、仲裁器、环境调节、HMI~~
+2. ~~安全预警智能体（仿真数据）~~
+3. ~~接入摄像头做驾驶员状态监测（MediaPipe，参考 Driver-State-Detection）~~（网页 / 命令行入口、自动标定和仿真切换已完成；样例图片与虚拟摄像头链路已验证，真实硬件需授予浏览器权限后实测）
+4. ~~接入语音（faster-whisper / SenseVoice）、表情识别和云端大模型，以及断网降级~~（faster-whisper 和 EmotiEffLib 的模型首次使用时下载）
+5. ~~推荐卡片的确认 / 拒绝、偏好写入 SQLite 并修正环境调节~~
+6. 模型训练和实验：MobileViT、量化对比、主动模式与被动模式的对比（脚本完成；主动 vs 被动已跑出结果；训练和量化对比需要先下载数据集并安装 PyTorch）

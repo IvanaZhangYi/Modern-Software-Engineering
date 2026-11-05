@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.tools/
+.venv/
+backend/data/
+.pytest_cache/
+hmi/node_modules/
+hmi/dist/
+.taste-skill/
+backend/models/
+experiments/data/
+experiments/runs/
+experiments/results/*.db
+*.onnx
