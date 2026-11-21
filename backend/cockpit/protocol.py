@@ -21,6 +21,7 @@ SIM_STATUS = "cabin/sim/status"           # 仿真器 -> HMI：当前场景与�
 SIM_RESET = "cabin/sim/reset"             # 仿真器 -> 仲裁器：场景重置，清空占用（仅演示用）
 PASSENGER_EMOTION = "cabin/state/passenger_emotion"  # 边缘推理服务发布的乘客表情
 PASSENGER_SPEECH_EMOTION = "cabin/state/passenger_speech_emotion"  # RAVDESS 语音情绪（含 calm）
+DRIVER_BEHAVIOR = "cabin/state/driver_behavior"  # 边缘推理服务：驾驶行为图像分类（Revitsone MobileViT）
 PREFERENCE = "cabin/state/preference"     # 记录器发布的乘客偏好（retained）
 AGENT_ASK = "cabin/agent/ask"             # HMI 智能助手页 -> 乘客需求智能体：提问 {text, seat}
 AGENT_TRACE = "cabin/agent/trace"         # 智能助手每一轮的工具调用、观察结果和最终回复

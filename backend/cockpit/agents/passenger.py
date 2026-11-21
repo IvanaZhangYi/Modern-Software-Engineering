@@ -3,6 +3,7 @@
 输入：
 - cabin/input/utterance：乘客说的话（HMI 输入框，或边缘推理服务 /asr 的语音转写）
 - cabin/state/passenger_emotion：边缘推理服务 /emotion/face 的表情识别结果
+- cabin/state/passenger_speech_emotion：边缘推理服务 /emotion/speech 的语音情绪结果，与表情按 fuse_emotion 融合
 - cabin/hmi/feedback：乘客对推荐卡片的确认 / 拒绝，或对自动执行操作的撤销
 
 处理：
@@ -10,10 +11,11 @@
 2. 解析不了的模糊请求（needs_cloud），以及 HMI 智能助手页的提问（cabin/agent/ask），交给智能助手
    （agent_react：多轮工具调用，云端大模型或本地规则），每一轮发布到 cabin/agent/trace。
    助手的操作请求以 source=assistant 发给仲裁器，并把裁决结果作为观察结果交回模型。
-3. 表情持续为负面情绪时主动服务：低风险操作（灯光）直接执行并在 HMI 提示（可撤销），
-   涉及偏好的操作（音乐、温度）发推荐卡片。
+3. 表情 / 语音融合后持续为负面情绪时主动服务：低风险操作（灯光）直接执行，**仲裁器确认已执行后**才在 HMI
+   提示（可撤销）；被拒绝或无变化时不提示；涉及偏好的操作（音乐、温度）发推荐卡片。
 """
 
+import logging
 import math
 import re
 import threading
@@ -27,6 +29,7 @@ from ..arbiter import make_request
 from ..bus import AgentNode, setup_logging
 
 NAME = "passenger"
+log = logging.getLogger(__name__)
 
 CN_NUM = {"一": 1, "二": 2, "两": 2, "俩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 
@@ -226,6 +229,89 @@ class EmotionTrigger:
         self.next_allowed[self._key(emotion)] = t + (20 if self.mode == "demo" else self.cooldown_s * 2)
 
 
+# ---- 语音情绪与表情融合 ----
+SPEECH_TTL_S = 10.0        # 语音情绪结果的有效期：超过后不再参与融合
+SPEECH_MIN_CONF = 0.5      # 低于此置信度的语音结果忽略
+SPEECH_STRONG_CONF = 0.7   # 语音结果足以推翻 / 补充表情结果所需的置信度
+NEGATIVE_ANY = NEGATIVE | {"sadness"}
+MILD_SPEECH = {"neutral", "calm", "happiness"}
+
+
+def fuse_emotion(face: str | None, speech: str | None, speech_conf: float = 0.0) -> str | None:
+    """把表情标签与（仍在有效期内的）语音情绪标签融合成一个标签，规则如下：
+    1. 没有语音结果或语音置信度低 → 只用表情；
+    2. 没检测到人脸 → 用语音（calm 视为 neutral）；
+    3. 表情为负面（生气 / 烦躁 / 不耐烦 / 低落），语音高置信度判为平静 / 中性 / 开心 → 视为 neutral
+       （FER2013 模型对 disgust 召回率仅约 10%，需要第二个模态交叉验证）；
+    4. 表情为 neutral，语音高置信度判为负面 → 采用语音标签；
+    5. 其余情况以表情为准（包括两者一致的负面）。"""
+    if speech is None or speech_conf < SPEECH_MIN_CONF:
+        return face
+    speech = "neutral" if speech == "calm" else speech
+    strong = speech_conf >= SPEECH_STRONG_CONF
+    if face is None:
+        return speech
+    if face in NEGATIVE_ANY and strong and speech in MILD_SPEECH:
+        return "neutral"
+    if face == "neutral" and strong and speech in NEGATIVE_ANY:
+        return speech
+    return face
+
+
+# ---- 自动执行：等仲裁结果再提示 ----
+EXECUTED = "executed"      # 仲裁器 cabin/decision 里 outcome 表示"已执行"的取值（与 arbiter.py 保持一致）
+
+
+class AutoExecutionTracker:
+    """跟踪自动执行请求的仲裁结果。一组请求（同一个提示）全部有裁决，或超时后，才给出结果：
+    只有仲裁器确认 executed 的动作才会进入提示和撤销列表；被拒绝 / 无变化 / 超时的动作不提示。"""
+
+    def __init__(self, timeout_s: float = 3.0):
+        self.timeout_s = timeout_s
+        self.groups: dict[str, dict] = {}
+        self.index: dict[str, str] = {}   # request_id -> group id
+
+    def start(self, gid: str, kind: str, title: str, actions: list[dict], previous: list[dict],
+              request_ids: list[str], now: float):
+        self.groups[gid] = {"gid": gid, "kind": kind, "title": title, "actions": actions, "previous": previous,
+                            "ids": list(request_ids), "decisions": {}, "deadline": now + self.timeout_s}
+        for rid in request_ids:
+            self.index[rid] = gid
+
+    def on_decision(self, decision: dict) -> dict | None:
+        gid = self.index.get(decision.get("request_id"))
+        group = self.groups.get(gid) if gid else None
+        if group is None:
+            return None
+        group["decisions"][decision["request_id"]] = decision
+        if len(group["decisions"]) < len(group["ids"]):
+            return None
+        return self._finish(gid)
+
+    def discard(self, kind: str):
+        """丢弃某类还在等仲裁结果的自动执行（例如演示复位后，旧一轮的裁决不能再弹提示）。"""
+        for gid in [g for g, v in self.groups.items() if v["kind"] == kind]:
+            for rid in self.groups.pop(gid)["ids"]:
+                self.index.pop(rid, None)
+
+    def expire(self, now: float) -> list[dict]:
+        return [self._finish(gid) for gid in [g for g, v in self.groups.items() if v["deadline"] < now]]
+
+    def _finish(self, gid: str) -> dict:
+        group = self.groups.pop(gid)
+        executed, skipped = [], []
+        for i, rid in enumerate(group["ids"]):
+            self.index.pop(rid, None)
+            d = group["decisions"].get(rid)
+            if d and d.get("outcome") == EXECUTED:
+                executed.append((group["actions"][i], group["previous"][i]))
+            else:
+                skipped.append({"action": group["actions"][i], "outcome": (d or {}).get("outcome", "timeout"),
+                                "note": (d or {}).get("note")})
+        return {"gid": gid, "kind": group["kind"], "title": group["title"],
+                "actions": [a for a, _ in executed], "previous": [p for _, p in executed], "skipped": skipped}
+
+
 def agent_react_hold(device: str, action: str) -> float | None:
     """智能助手调温度按体感类处理（30 秒占用），其余用默认值。"""
     return FEEL_HOLD_S if device == "hvac" and action in P.TEMP_ZONES else None
@@ -270,8 +356,10 @@ def main():
     pending: dict[str, dict] = {}   # 推荐 id -> 推荐内容（等待乘客确认）
     notices: dict[str, dict] = {}   # 自动执行 id -> {actions, previous}（可撤销）
     trigger = EmotionTrigger()
+    auto = AutoExecutionTracker()
     demo_reset = {"targets": {}, "started": 0.0, "error": ""}
-    last_emotion = {"label": None}
+    last_emotion = {"label": None, "face": None}   # label：融合后；face：仅表情
+    last_speech = {"label": None, "conf": 0.0, "t": 0.0}
     t0 = time.monotonic()
 
     def emotion_service_status():
@@ -284,6 +372,8 @@ def main():
             "recommendation_ids": [rid for rid, r in pending.items() if r.get("kind") == "emotion"],
             "notice_ids": [nid for nid, n in notices.items() if n.get("kind") == "emotion"],
             "resetting": bool(demo_reset["targets"]), "reset_error": demo_reset["error"],
+            "fusion": {"face": last_emotion["face"], "speech": last_speech["label"],
+                       "speech_conf": last_speech["conf"], "fused": last_emotion["label"]},
         }, retain=True)
 
     @node.on(P.EMOTION_SERVICE_CONTROL)
@@ -299,6 +389,7 @@ def main():
                 for store in (pending, notices):
                     for rid in [rid for rid, r in store.items() if r.get("kind") == "emotion"]:
                         del store[rid]
+                auto.discard("emotion")
                 demo_reset.update(targets={"media.playlist": "off", "cabin_light.brightness": 70},
                                   started=time.monotonic(), error="")
                 request([{"device": "media", "action": "playlist", "value": "off"},
@@ -307,9 +398,13 @@ def main():
         emotion_service_status()
 
     def request(actions, reason, priority="passenger_explicit"):
+        """发出操作请求，返回与 actions 顺序对应的 request_id 列表。"""
+        ids = []
         for a in actions:
-            node.publish(P.CMD_REQUEST.format(device=a["device"]), make_request(
-                NAME, priority, a["device"], a["action"], a["value"], reason, a.get("hold_s")))
+            req = make_request(NAME, priority, a["device"], a["action"], a["value"], reason, a.get("hold_s"))
+            node.publish(P.CMD_REQUEST.format(device=a["device"]), req)
+            ids.append(req["request_id"])
+        return ids
 
     def recommend(kind, title, actions, reply="", source="rules", extra=None):
         rid = uuid.uuid4().hex[:10]
@@ -320,12 +415,23 @@ def main():
         return rid
 
     def auto_execute(kind, title, actions):
+        """低风险操作：先发请求，等仲裁器裁决为 executed 后才发提示（见 on_decision / expire）。"""
         nid = uuid.uuid4().hex[:10]
         previous = [{**a, "value": device_state.get(P.setting_key(a["device"], a["action"]))} for a in actions]
-        notices[nid] = {"kind": kind, "actions": actions, "previous": previous, "expires": time.monotonic() + 120}
-        request(actions, f"主动服务：{title}（低风险，自动执行）")
-        node.publish(P.HMI_NOTICE, {"notice_id": nid, "kind": kind, "title": title,
-                                    "text": f"已为您{describe(actions)}", "actions": actions, "undo_s": 120})
+        ids = request(actions, f"主动服务：{title}（低风险，自动执行）")
+        auto.start(nid, kind, title, actions, previous, ids, time.monotonic())
+
+    def publish_notice(result):
+        if not result["actions"]:
+            log.info("主动服务「%s」没有执行，不提示：%s", result["title"], result["skipped"])
+            return
+        nid = result["gid"]
+        notices[nid] = {"kind": result["kind"], "actions": result["actions"], "previous": result["previous"],
+                        "expires": time.monotonic() + 120}
+        node.publish(P.HMI_NOTICE, {"notice_id": nid, "kind": result["kind"], "title": result["title"],
+                                    "text": f"已为您{describe(result['actions'])}", "actions": result["actions"],
+                                    "undo_s": 120})
+        emotion_service_status()
 
     @node.on(P.DEVICE_STATE)
     def on_device(topic, payload):
@@ -351,6 +457,8 @@ def main():
 
     @node.on(P.DECISION)
     def on_decision(topic, d):
+        if (result := auto.on_decision(d)) is not None:
+            publish_notice(result)
         w = waiting.get(d.get("request_id"))
         if w:
             w["decision"] = d
@@ -439,10 +547,12 @@ def main():
         if result["needs_cloud"]:
             start_assistant(text, payload.get("seat", "front_passenger"), emotion)
 
-    @node.on(P.PASSENGER_EMOTION)
-    def on_emotion(topic, payload):
-        label = payload.get("emotion") if payload.get("face", True) else None
-        last_emotion["label"] = label
+    def process_emotion():
+        """表情 / 语音融合后的标签送入触发器；表情和语音任一路来新结果时都会调用。"""
+        sp = last_speech
+        speech = sp["label"] if sp["label"] and time.monotonic() - sp["t"] <= SPEECH_TTL_S else None
+        label = fuse_emotion(last_emotion["face"], speech, sp["conf"])
+        last_emotion["label"] = label   # 智能助手看到的是融合后的情绪
         if demo_reset["targets"] or demo_reset["error"]:
             return
         # 短冷却的演示模式也只保留一张待确认的情绪推荐。
@@ -458,6 +568,19 @@ def main():
         if rest:
             recommend("emotion", title, rest, extra={"emotion": fired, "trigger_revision": trigger.revision})
         emotion_service_status()
+
+    @node.on(P.PASSENGER_EMOTION)
+    def on_emotion(topic, payload):
+        last_emotion["face"] = payload.get("emotion") if payload.get("face", True) else None
+        process_emotion()
+
+    @node.on(P.PASSENGER_SPEECH_EMOTION)
+    def on_speech_emotion(topic, payload):
+        if payload.get("seat") == "driver":
+            return   # 驾驶员的语音不触发乘客主动服务
+        last_speech.update(label=payload.get("emotion"), conf=float(payload.get("confidence") or 0.0),
+                           t=time.monotonic())
+        process_emotion()
 
     @node.on(P.HMI_FEEDBACK)
     def on_feedback(topic, fb):
@@ -476,6 +599,10 @@ def main():
             trigger.rejected(rec["emotion"], time.monotonic() - t0)
         emotion_service_status()
 
+    def expire_auto():
+        for result in auto.expire(time.monotonic()):
+            publish_notice(result)
+
     def expire():
         now = time.monotonic()
         for store in (pending, notices):
@@ -483,6 +610,7 @@ def main():
                 del store[k]
 
     node.every(5.0, expire)
+    node.every(0.5, expire_auto)
     node.every(1.0, emotion_service_status)
     node.run()
 

@@ -151,7 +151,8 @@ python -m cockpit.cloud_llm 有点闷，想安静一会儿               # 单�
 
 - 语音转写：faster-whisper，默认 `tiny` + `int8`（环境变量 `ASR_MODEL`、`ASR_COMPUTE_TYPE`），首次使用时从 Hugging Face 下载。`/asr?engine=sensevoice` 可切换到 SenseVoice（需要另外 `pip install funasr torch torchaudio`）。
 - 模型下载过一次后会缓存（Hugging Face 缓存在 `~/.cache/huggingface`），之后可以设 `HF_HUB_OFFLINE=1` 离线启动。如果本机代理（`https_proxy`）不通，下载前先 `env -u https_proxy -u http_proxy ...` 绕过。
-- 本机实测（Tingting 合成语音）：faster-whisper tiny 转写一句 1.4–2.2 秒的话约 0.1 秒；tiny 会把同音字认错（如"闷"→"问"），需要更准时可设 `ASR_MODEL=small`。
+- 本机实测（Tingting 合成语音，单句冒烟，不是系统评测）：faster-whisper tiny 转写一句 1.4–2.2 秒的话约 0.1 秒；FP32 与 int8 的时延、实时率和字错率对比见下文“训练 → 导出 → 量化 → 对比”，尚需跑出结果；tiny 会把同音字认错（如"闷"→"问"），需要更准时可设 `ASR_MODEL=small`。
+- 驾驶行为：`POST /behavior/driver` 上传整帧图片，由 `DRIVER_BEHAVIOR_ONNX=models/driver_behavior_mvit_xxs_128.onnx`（同名 `.json` 写 labels / img_size / mean / std）分类，结果发布到 `cabin/state/driver_behavior`；未配置时返回 503，`/health` 的 `driver_behavior` 字段给出加载状态。**目前只发布分类结果，尚未并入 DMS 的疲劳 / 分心判定**，疲劳和分心仍由 MediaPipe 几何特征（EAR / PERCLOS / 头部姿态）给出。
 - 表情识别：人脸框来自上面的 `face_landmarker.task`；分类默认用 EmotiEffLib 的 ONNX 模型（首次使用时下载到 `~/.emotiefflib`）。本轮训练好的模型可在 `backend/` 下用 `EMOTION_BACKEND=onnx EMOTION_ONNX=models/emotion_mvit_xxs_128.onnx` 加载。
 
 **运行测试**
@@ -197,13 +198,13 @@ curl -X POST 'http://127.0.0.1:8000/emotion/speech?seat=front_passenger&publish_
 
 上传字段为 `audio`，支持 WAV / WebM / Ogg / MP3 等 PyAV 可解码格式；限制 10 MB、解码后 30 秒。超过模型窗口时按训练相同策略居中裁剪，响应的 `truncated`、`audio_s`、`used_audio_s` 说明实际使用范围。结果还包括八类分数、最高分类和置信度、采样率、模型来源及解码 / 加载 / 推理 / 总耗时。
 
-`seat` 为 `driver/front_passenger/rear_left/rear_right`。默认发布到 `cabin/state/passenger_speech_emotion`；`publish_result=false` 仅返回 HTTP 结果。该主题独立于原有表情联动，适合先开展语音实验。推理在线程池执行，不阻塞驾驶员摄像头；请求结束时清理临时音频。
+`seat` 为 `driver/front_passenger/rear_left/rear_right`。默认发布到 `cabin/state/passenger_speech_emotion`；`publish_result=false` 仅返回 HTTP 结果。该主题由乘客需求智能体订阅，与表情融合后参与主动服务（规则见“主动服务”一节）；`seat=driver` 的语音不触发乘客服务。推理在线程池执行，不阻塞驾驶员摄像头；请求结束时清理临时音频。
 
 模型按需在本地 CPU 加载，推理时不下载模型。`GET /health` 的 `speech_emotion` 字段返回配置、目录存在和加载状态。未配置模型或缺依赖返回 503；空音频、损坏 / 静音 / 过短 / 过长音频或非法 seat 返回 400，上传超限返回 413。
 
 数据来源：[RAVDESS 官方页](https://zenodo.org/records/1188976)，只需 `Audio_Speech_Actors_01-24.zip`。这是英语表演式情绪语音；中文车内语音及真实噪声场景应另设测试集，RAVDESS 分数不等同于中文座舱效果。预训练流程参考 [Hugging Face 音频分类文档](https://huggingface.co/docs/transformers/tasks/audio_classification)。
 
-自动测试使用极小随机模型和合成波形，已验证“训练 → 保存 → API 加载 → 推理”的产物兼容性；测试用权重未作为可用情绪模型安装，也没有报告完整 RAVDESS 的训练精度。
+自动测试使用极小随机模型和合成波形，只验证“训练 → 保存 → API 加载 → 推理”的产物兼容性，测试用权重不是可用的情绪模型。完整训练结果（演员 21–24 的 240 条保留测试集：准确率 74.58%，macro-F1 73.61%）见 [实验记录](experiments/results/2026-11-04-experiments.md)。
 
 ## 智能助手（ReAct 多轮工具调用）
 
@@ -265,7 +266,7 @@ curl -X POST 'http://127.0.0.1:8000/emotion/speech?seat=front_passenger&publish_
 | `cabin/alert/safety` | 安全预警 → HMI | `{level: none/warning/critical, ttc_s, warn_ttc_s, critical_ttc_s}` |
 | `cabin/input/utterance` | HMI 输入框 / 边缘推理服务 /asr → 乘客需求 | `{text, source}` |
 | `cabin/state/passenger_emotion` | 边缘推理服务 /emotion/face → 乘客需求、HMI | `{emotion, confidence, scores, face, infer_ms}` |
-| `cabin/state/passenger_speech_emotion` | 边缘推理服务 /emotion/speech → 语音情绪订阅方 | `{emotion, confidence, scores, modality: speech, seat, audio_s, infer_ms}`；保留 calm 类别，独立于表情联动 |
+| `cabin/state/passenger_speech_emotion` | 边缘推理服务 /emotion/speech → 语音情绪订阅方 | `{emotion, confidence, scores, modality: speech, seat, audio_s, infer_ms}`；保留 calm 类别；乘客需求智能体订阅并与表情融合 |
 | `cabin/agent/ask` | HMI 智能助手页 → 乘客需求 | `{text, seat}` |
 | `cabin/agent/trace` | 乘客需求（智能助手）→ HMI、记录器 | 每一步：`{session_id, type: user/tool_call/observation/fallback/final, round, tool, args, observation, text, source}` |
 | `cabin/agent/cancel` | HMI → 乘客需求 | 取消正在进行的对话 |
@@ -311,7 +312,8 @@ HMI 右上角的输入框可以随时输入乘客的话（如"空调调高两度
 
 | 情况 | 处理 |
 |---|---|
-| 乘客表情持续 6 秒为生气 / 烦躁 / 不耐烦 | 灯光是低风险操作，直接调暗到 30%，HMI 右下角提示，可在 2 分钟内撤销；轻音乐和音量涉及偏好，发推荐卡片 |
+| 乘客表情（与语音情绪融合后）持续 6 秒为生气 / 烦躁 / 不耐烦 | 灯光是低风险操作，直接请求调暗到 30%；**仲裁器返回 executed 后**才在 HMI 右下角提示，可在 2 分钟内撤销（撤销恢复到执行前的值）；被拒绝（例如被驾驶员状态占用）、无变化或 3 秒内没有裁决时不提示；轻音乐和音量涉及偏好，发推荐卡片 |
+| 语音情绪与表情融合规则（`fuse_emotion`） | 语音结果 10 秒内有效、置信度 ≥ 0.5 才参与。没检测到人脸 → 用语音（calm 视为 neutral）；表情为负面而语音以 ≥ 0.7 判为平静 / 中性 / 开心 → 视为 neutral（FER2013 的 disgust 召回率仅约 10%，用第二个模态交叉验证）；表情为 neutral 而语音以 ≥ 0.7 判为负面 → 采用语音；其余以表情为准。融合状态在 `cabin/emotion_service/status` 的 `fusion` 字段 |
 | 乘客表情持续低落 | 推荐轻音乐 |
 | 模糊请求经云端理解后 | 推荐卡片，确认后以乘客指令（passenger_explicit）执行 |
 | 乘客确认 / 拒绝推荐 | 写入 `user_feedback`；确认调温时偏好温度按指数滑动平均（新值权重 0.3）更新，乘客明确调温也会更新；环境智能体每 30 秒读取偏好温度替代固定 24℃ |
@@ -395,6 +397,10 @@ python experiments/bench_latency.py asr --audio experiments/data/asr_zh --model 
 
 `--model` 可换 `mobilevit_xs`、`mobilevit_s`；离线时加 `--no-pretrained`（不下载 ImageNet 预训练权重）。语音对比的目录里放若干 wav 和 `transcripts.txt`（每行"文件名<Tab>参考文本"），输出平均时延、实时率和字错率。结果都追加写入 `experiments/results/bench.jsonl`。
 
+**量化结论**：线性层动态 int8 使两个 MobileViT 模型的文件从 4.01 MB 降到 2.61 MB（约 35%），抽样准确率基本不变，但在本机 CPU 上平均时延略增（FER2013 1.73 → 1.99 ms，Revitsone 1.77 → 2.07 ms）。因此部署默认用 FP32 ONNX，int8 需在目标硬件上另测。`bench.jsonl` 里早期带并发噪声的记录和 `emo.onnx` 的 36 张烟雾测试不用于结论，以实验记录中统一预处理后的独立运行为准。
+
+**语音转写评测集**：`python experiments/prepare_asr_zh.py --pairs <tsv> --out experiments/data/asr_zh`（自录音频或从 MAC-SLU 测试集整理出的“wav<Tab>文本”对），或在 macOS 上加 `--synthesize` 用 Tingting 合成 20 条座舱指令做快速冒烟（合成语音不代表真实乘客，报告中必须注明）。再运行上面的 `bench_latency.py asr`，结果追加到 `bench.jsonl`。
+
 **主动模式 vs 被动模式**
 
 ```bash
@@ -453,4 +459,6 @@ python experiments/proactive_vs_passive.py --patience 30 --duration 300
 3. ~~接入摄像头做驾驶员状态监测（MediaPipe，参考 Driver-State-Detection）~~（网页 / 命令行入口、自动标定和仿真切换已完成；样例图片与虚拟摄像头链路已验证，真实硬件需授予浏览器权限后实测）
 4. ~~接入语音（faster-whisper / SenseVoice）、表情识别和云端大模型，以及断网降级~~（faster-whisper 和 EmotiEffLib 的模型首次使用时下载）
 5. ~~推荐卡片的确认 / 拒绝、偏好写入 SQLite 并修正环境调节~~
-6. 模型训练和实验：MobileViT、量化对比、主动模式与被动模式的对比（脚本完成；主动 vs 被动已跑出结果；训练和量化对比需要先下载数据集并安装 PyTorch）
+6. ~~模型训练和实验：MobileViT、量化对比、主动模式与被动模式的对比~~（FER2013 / Revitsone / RAVDESS 训练与评估、ONNX 导出、int8 对比、主动 vs 被动均已完成，见实验记录）
+7. ~~语音情绪接入乘客需求智能体（与表情融合）；自动执行提示等仲裁结果~~
+8. 待完成：Whisper-tiny FP32 / int8 的时延与字错率（`prepare_asr_zh.py` + `bench_latency.py asr`）；MAC-SLU 指令适配与测试脚本；驾驶行为模型并入 DMS 判定（目前只有 `/behavior/driver` 接口）；YawDD 事件标注评估；设计与实验报告
