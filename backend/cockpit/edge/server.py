@@ -9,11 +9,16 @@
                        返回情绪和耗时，并发布到 cabin/state/passenger_emotion
 - POST /emotion/speech 上传音频 → 本地 RAVDESS 八类语音情绪模型
                        发布到 cabin/state/passenger_speech_emotion；publish_result=false 仅返回结果
+- POST /behavior/driver 上传驾驶舱整帧图片 → 本地 Revitsone MobileViT 驾驶行为分类（DRIVER_BEHAVIOR_ONNX）
+                       发布到 cabin/state/driver_behavior；publish_result=false 仅返回结果
 - GET  /health         各模型加载状态和 MQTT 连接状态
 
 表情分类模型（环境变量 EMOTION_BACKEND）：
 - emotiefflib（默认）：EmotiEffLib 的 ONNX 模型 enet_b0_8_best_vgaf，首次使用时下载到 ~/.emotiefflib
 - onnx：加载第 6 步训练导出的模型，EMOTION_ONNX=模型路径，同名 .json 里写 labels / img_size / mean / std
+
+驾驶行为：DRIVER_BEHAVIOR_ONNX=backend/models/driver_behavior_mvit_xxs_128.onnx（同名 .json 写 labels / img_size / mean / std）；
+未配置时接口返回 503。当前只发布分类结果，尚未并入 DMS 的疲劳 / 分心判定。
 
 语音情绪：SPEECH_EMOTION_MODEL=<train_speech_emotion.py 输出目录>/best；未配置时接口返回 503。
 
@@ -181,6 +186,32 @@ class EmotionClassifier:
         return {"emotion": best, "confidence": scores[best], "scores": scores}
 
 
+class DriverBehaviorClassifier:
+    """驾驶行为图像分类（整帧，不裁脸）：与 EmotionClassifier 的 onnx 后端共用预处理和 meta 格式。"""
+
+    def __init__(self, path: str | None = None):
+        configured = path or os.environ.get("DRIVER_BEHAVIOR_ONNX")
+        self.path = Path(configured) if configured else None
+        self.model = None
+        self.lock = threading.Lock()
+
+    def classify(self, rgb) -> dict:
+        if self.path is None:
+            raise RuntimeError("未配置 DRIVER_BEHAVIOR_ONNX")
+        with self.lock:
+            if self.model is None:
+                import onnxruntime as ort
+                meta = json.loads(self.path.with_suffix(".json").read_text(encoding="utf-8"))
+                self.model = (ort.InferenceSession(str(self.path), providers=["CPUExecutionProvider"]), meta)
+            sess, meta = self.model
+            from .image_preprocess import image_to_tensor
+            logits = sess.run(None, {sess.get_inputs()[0].name: image_to_tensor(rgb, meta)[None]})[0][0]
+        probs = softmax(logits)
+        scores = {normalize_label(lb): round(float(p), 3) for lb, p in zip(meta["labels"], probs)}
+        best = max(scores, key=scores.get)
+        return {"behavior": best, "confidence": scores[best], "scores": scores}
+
+
 # ================= FastAPI 应用 =================
 
 def create_app(mqtt_enabled: bool | None = None):
@@ -196,6 +227,7 @@ def create_app(mqtt_enabled: bool | None = None):
         mqtt_enabled = os.environ.get("EDGE_NO_MQTT") != "1"
     asr, faces, emotions = AsrEngines(), FaceDetector(), EmotionClassifier()
     speech_emotions = SpeechEmotionClassifier()
+    behaviors = DriverBehaviorClassifier()
     node = AgentNode("edge") if mqtt_enabled else None
     driver_owner = None
     steering_grip = {}
@@ -236,6 +268,9 @@ def create_app(mqtt_enabled: bool | None = None):
             "face_model": str(FACE_MODEL), "face_model_exists": FACE_MODEL.exists(),
             "emotion_backend": emotions.backend, "emotion_loaded": emotions.name,
             "dms_active": driver_owner is not None,
+            "driver_behavior": {"configured": behaviors.path is not None,
+                                "model_exists": bool(behaviors.path and behaviors.path.exists()),
+                                "loaded": behaviors.model is not None},
             "speech_emotion": {"configured": speech_emotions.path is not None,
                                "model_exists": bool(speech_emotions.path and speech_emotions.path.is_dir()),
                                "loaded": speech_emotions.model is not None,
@@ -394,6 +429,23 @@ def create_app(mqtt_enabled: bool | None = None):
         result["infer_ms"] = round((time.perf_counter() - t0) * 1000, 1)
         result["mqtt"] = bool(node and node.client.is_connected())
         publish(P.PASSENGER_EMOTION, dict(result))
+        return result
+
+    @app.post("/behavior/driver")
+    async def behavior_driver(image: UploadFile = File(...), publish_result: bool = True):
+        try:
+            rgb = decode_image(await image.read(2 * 1024 * 1024 + 1))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        t0 = time.perf_counter()
+        try:
+            result = await run_in_threadpool(behaviors.classify, rgb)
+        except (RuntimeError, ImportError, OSError) as e:
+            raise HTTPException(503, f"驾驶行为模型不可用：{e}")
+        result.update(infer_ms=round((time.perf_counter() - t0) * 1000, 1), model=behaviors.path.name,
+                      mqtt=bool(node and node.client.is_connected()))
+        if publish_result:
+            publish(P.DRIVER_BEHAVIOR, dict(result))
         return result
 
     return app
