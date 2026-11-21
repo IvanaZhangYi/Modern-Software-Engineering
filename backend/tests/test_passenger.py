@@ -1,4 +1,6 @@
-from cockpit.agents.passenger import EmotionTrigger, emotion_actions, parse, split_by_risk
+from cockpit.agents.passenger import (
+    AutoExecutionTracker, EmotionTrigger, emotion_actions, fuse_emotion, parse, split_by_risk,
+)
 
 import pytest
 
@@ -46,7 +48,8 @@ def emotion_service(monkeypatch):
                 topic, payload = self.messages[self.cursor]
                 self.cursor += 1
                 if topic.startswith("cabin/cmd/request/"):
-                    self.arbiter.decide(payload)
+                    decision = self.arbiter.decide(payload)
+                    self.emit(P.DECISION, decision)   # 与真实仲裁器一样：先发裁决，再发设备状态
                     self.emit(P.DEVICE_STATE, {"state": dict(self.arbiter.state)})
 
         def negative(self):
@@ -72,8 +75,9 @@ def test_demo_reset_removes_pending_cards_and_ignores_old_feedback(emotion_servi
     node.negative()
     node.negative()
     rec = node.latest(P.HMI_RECOMMEND)
-    notice = node.latest(P.HMI_NOTICE)
+    assert not any(t == P.HMI_NOTICE for t, _ in node.messages)   # 仲裁结果回来之前不提示
     node.flush_commands()
+    notice = node.latest(P.HMI_NOTICE)
     assert node.arbiter.state["cabin_light.brightness"] == 30
 
     node.reset()
@@ -88,6 +92,7 @@ def test_demo_reset_removes_pending_cards_and_ignores_old_feedback(emotion_servi
     node.negative()
     node.negative()
     assert node.latest(P.HMI_RECOMMEND)["recommendation_id"] != rec["recommendation_id"]
+    node.flush_commands()                          # 新一轮的灯光裁决回来后才有新提示
     assert node.latest(P.HMI_NOTICE)["notice_id"] != notice["notice_id"]
 
 
@@ -288,3 +293,141 @@ def test_environment_manages_both_zones():
     want = {(d, a): (v, pr) for d, a, v, pr, _ in p.desired()}
     assert want[("hvac", "set_temp")] == (22.0, "driver_state")            # 疲劳只给主驾降温
     assert want[("hvac", "set_temp_passenger")] == (21.0, "comfort_auto")
+
+
+# ---------- 自动执行：提示必须等仲裁结果 ----------
+def notices(node):
+    from cockpit import protocol as P
+    return [p for t, p in node.messages if t == P.HMI_NOTICE]
+
+
+def test_driver_state_hold_rejects_light_so_no_notice_is_shown(emotion_service):
+    """截图里的 bug：灯光被驾驶员状态占用，请求被拒绝，HMI 却提示"已调到 30%"。"""
+    from cockpit import protocol as P
+    from cockpit.arbiter import make_request
+    node, _ = emotion_service
+    node.arbiter.decide(make_request("environment", "driver_state", "cabin_light", "brightness", 80, "疲劳"))
+    node.emit(P.DEVICE_STATE, {"state": dict(node.arbiter.state)})
+    node.negative()
+    node.negative()
+    node.flush_commands()
+    assert node.arbiter.state["cabin_light.brightness"] == 80         # 仲裁器拒绝，灯光没变
+    assert notices(node) == []
+    assert node.latest(P.EMOTION_SERVICE_STATUS)["notice_ids"] == []
+    assert node.latest(P.HMI_RECOMMEND)["actions"]                      # 音乐推荐不受影响
+
+
+def test_executed_notice_undo_restores_value_before_the_action(emotion_service):
+    from cockpit import protocol as P
+    node, _ = emotion_service
+    node.negative()
+    node.negative()
+    node.flush_commands()
+    [notice] = notices(node)
+    assert notice["text"] == "已为您车内灯光调到 30%" and node.arbiter.state["cabin_light.brightness"] == 30
+    node.emit(P.HMI_FEEDBACK, {"notice_id": notice["notice_id"], "undo": True})
+    node.flush_commands()
+    assert node.arbiter.state["cabin_light.brightness"] == 70           # 夹具里执行前是 70
+
+
+def test_unchanged_and_late_decisions_give_no_notice(emotion_service):
+    from cockpit import protocol as P
+    node, now = emotion_service
+    node.arbiter.state["cabin_light.brightness"] = 80
+    node.emit(P.DEVICE_STATE, {"state": dict(node.arbiter.state)})
+    node.negative()
+    node.negative()
+    now[0] += 4                                   # 超过 3 秒仍没有裁决
+    node.timers[0.5]()
+    node.flush_commands()                         # 迟到的裁决不再补发提示
+    assert notices(node) == []
+
+
+def test_demo_reset_discards_decisions_still_in_flight(emotion_service):
+    node, _ = emotion_service
+    node.negative()
+    node.negative()                               # 灯光请求已发出，裁决还没回来
+    node.reset()
+    node.flush_commands()
+    assert notices(node) == []
+
+
+# ---------- 语音情绪与表情融合 ----------
+def test_fuse_emotion_rules():
+    assert fuse_emotion("anger", None, 0.0) == "anger"
+    assert fuse_emotion("anger", "happiness", 0.3) == "anger"          # 置信度太低，忽略
+    assert fuse_emotion(None, "anger", 0.6) == "anger"                 # 没检测到人脸
+    assert fuse_emotion(None, "calm", 0.9) == "neutral"
+    assert fuse_emotion("disgust", "calm", 0.8) == "neutral"           # 强语音推翻负面表情
+    assert fuse_emotion("disgust", "calm", 0.6) == "disgust"
+    assert fuse_emotion("neutral", "anger", 0.8) == "anger"
+    assert fuse_emotion("happiness", "anger", 0.9) == "happiness"
+    assert fuse_emotion("anger", "anger", 0.9) == "anger"
+
+
+def test_auto_execution_tracker_outcomes():
+    a = {"device": "cabin_light", "action": "brightness", "value": 30}
+    prev = {**a, "value": 80}
+    t = AutoExecutionTracker(timeout_s=3.0)
+    t.start("n1", "emotion", "x", [a], [prev], ["r1"], now=0.0)
+    res = t.on_decision({"request_id": "r1", "outcome": "executed"})
+    assert res["actions"] == [a] and res["previous"] == [prev]
+    for outcome in ("rejected", "unchanged"):
+        t.start("n2", "emotion", "x", [a], [prev], ["r2"], now=0.0)
+        assert t.on_decision({"request_id": "r2", "outcome": outcome})["actions"] == []
+    t.start("n3", "emotion", "x", [a], [prev], ["r3"], now=0.0)
+    assert t.expire(1.0) == [] and t.expire(5.0)[0]["skipped"][0]["outcome"] == "timeout"
+    assert t.on_decision({"request_id": "r3", "outcome": "executed"}) is None
+
+
+def speech(node, emotion, conf=0.9, seat="front_passenger"):
+    from cockpit import protocol as P
+    node.emit(P.PASSENGER_SPEECH_EMOTION, {"emotion": emotion, "confidence": conf, "seat": seat})
+
+
+def face(node, emotion):
+    from cockpit import protocol as P
+    node.emit(P.PASSENGER_EMOTION, {"emotion": emotion, "face": True})
+
+
+def fusion(node):
+    from cockpit import protocol as P
+    node.timers[1.0]()                             # 状态主题每秒由定时器刷新
+    return node.latest(P.EMOTION_SERVICE_STATUS)["fusion"]
+
+
+def test_strong_negative_speech_with_neutral_face_triggers_service(emotion_service):
+    from cockpit import protocol as P
+    node, now = emotion_service
+    face(node, "neutral")
+    for _ in range(2):
+        now[0] += 2
+        speech(node, "anger")
+    assert fusion(node)["fused"] == "anger"
+    assert any(t == P.CMD_REQUEST.format(device="cabin_light") for t, _ in node.messages)
+
+
+def test_calm_speech_vetoes_negative_face_and_weak_speech_is_ignored(emotion_service):
+    from cockpit import protocol as P
+    node, now = emotion_service
+    speech(node, "calm", 0.9)
+    for _ in range(3):
+        now[0] += 2
+        face(node, "anger")
+    assert fusion(node)["fused"] == "neutral"
+    assert not any(t == P.HMI_RECOMMEND for t, _ in node.messages)
+    speech(node, "calm", 0.4)                      # 置信度低于 0.5：忽略，回到表情结果
+    now[0] += 2
+    face(node, "anger")
+    assert fusion(node)["fused"] == "anger"
+
+
+def test_speech_expires_and_driver_speech_is_ignored(emotion_service):
+    node, now = emotion_service
+    speech(node, "anger", 0.9, seat="driver")
+    face(node, "neutral")
+    assert fusion(node)["speech"] is None
+    speech(node, "anger")
+    now[0] += 11                                   # 超过 10 秒有效期
+    face(node, "neutral")
+    assert fusion(node)["fused"] == "neutral"
