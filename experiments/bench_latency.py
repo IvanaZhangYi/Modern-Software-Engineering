@@ -123,22 +123,29 @@ def run_asr(args):
             name, text = line.split("\t", 1)
             refs[name.strip()] = text.strip()
     files = [args.audio / n for n in refs if (args.audio / n).exists()]
+    if not files:
+        sys.exit(f"{args.audio}/transcripts.txt 里没有能找到的音频文件；可先运行 experiments/prepare_asr_zh.py")
     print(f"{len(files)} 条音频")
+    prompt = "以下是普通话的句子，使用简体中文。"   # 与边缘推理服务 /asr 的参数保持一致（含 vad_filter）
     for compute in ("float32", "int8"):
         t = time.perf_counter()
         model = WhisperModel(args.model, device="cpu", compute_type=compute, cpu_threads=args.threads)
         load_ms = (time.perf_counter() - t) * 1000
         times, errs, audio_s = [], [], 0.0
+        wave0 = decode_audio(str(files[0]))   # 预热一次（不计时），避免首次推理的初始化开销混进平均时延
+        "".join(s.text for s in model.transcribe(wave0, language="zh", beam_size=1, vad_filter=True,
+                                                 initial_prompt=prompt)[0])
         for f in files:
             t = time.perf_counter()
-            segs, info = model.transcribe(decode_audio(str(f)), language="zh", beam_size=1,
-                                          initial_prompt="以下是普通话的句子，使用简体中文。")
+            segs, info = model.transcribe(decode_audio(str(f)), language="zh", beam_size=1, vad_filter=True,
+                                          initial_prompt=prompt)
             hyp = "".join(s.text for s in segs)
             times.append((time.perf_counter() - t) * 1000)
             errs.append(cer(refs[f.name], hyp))
             audio_s += info.duration
         row = {"kind": "asr", "model": f"whisper-{args.model}", "compute_type": compute, "n": len(files),
                "load_ms": round(load_ms), "mean_ms": round(statistics.mean(times), 1),
+               "p95_ms": round(percentile(times, 95), 1), "audio_s": round(audio_s, 1),
                "rtf": round(sum(times) / 1000 / max(audio_s, 1e-6), 3), "cer": round(statistics.mean(errs), 4)}
         print(row)
         save(row)
