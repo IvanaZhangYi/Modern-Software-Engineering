@@ -97,10 +97,27 @@ def run_image(args):
 
 # ---------------- 语音转写 ----------------
 
-def cer(ref: str, hyp: str) -> float:
-    """字错率（编辑距离 / 参考文本长度），忽略空格和标点。"""
+def num_to_zh(n: int) -> str:
+    """阿拉伯数字 → 中文读法（0–99；更大的数逐位读）。"""
+    d = "零一二三四五六七八九"
+    if n < 10:
+        return d[n]
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return ("" if tens == 1 else d[tens]) + "十" + (d[ones] if ones else "")
+    return "".join(d[int(c)] for c in str(n))
+
+
+def norm_numbers(text: str) -> str:
+    """Whisper 常把"二十二"写成"22"；乘客指令解析器两种写法都认，所以对比前统一成中文读法。"""
     import re
-    clean = lambda s: re.sub(r"[\s，。！？、,.!?；;：:「」\"']", "", s)
+    return re.sub(r"\d+", lambda m: num_to_zh(int(m.group())), text)
+
+
+def cer(ref: str, hyp: str, normalize: bool = False) -> float:
+    """字错率（编辑距离 / 参考文本长度），忽略空格和标点；normalize=True 时先统一数字写法。"""
+    import re
+    clean = lambda s: re.sub(r"[\s，。！？、,.!?；;：:「」\"']", "", norm_numbers(s) if normalize else s)
     r, h = clean(ref), clean(hyp)
     if not r:
         return 0.0 if not h else 1.0
@@ -113,10 +130,46 @@ def cer(ref: str, hyp: str) -> float:
     return prev[-1] / len(r)
 
 
+def action_match(ref: str, hyp: str):
+    """转写结果交给乘客指令解析器，得到的操作是否与参考文本得到的一致（系统真正关心的指标）。
+    本地规则解析器没有覆盖的指令（参考文本也解析不出操作，如灯光）返回 None，不计入分母。"""
+    from cockpit import protocol as P
+    from cockpit.agents.passenger import parse
+    state = dict(P.DEFAULT_DEVICE_STATE)
+    expected = parse(ref, state, seat="front_passenger")["actions"]
+    if not expected:
+        return None
+    return parse(hyp, state, seat="front_passenger")["actions"] == expected
+
+
+def action_outcome(ref: str, hyp: str):
+    """ok：操作一致；miss：没解析出操作（用户需要重说）；wrong：解析出了不同的操作（会执行错误动作，更危险）。
+    参考文本本身解析不出操作的句子返回 None。"""
+    from cockpit import protocol as P
+    from cockpit.agents.passenger import parse
+    state = dict(P.DEFAULT_DEVICE_STATE)
+    expected = parse(ref, state, seat="front_passenger")["actions"]
+    if not expected:
+        return None
+    got = parse(hyp, state, seat="front_passenger")["actions"]
+    return "ok" if got == expected else ("miss" if not got else "wrong")
+
+
+def false_trigger(ref: str, hyp: str):
+    """参考文本本身不是座舱指令（解析不出操作）时，识别结果却被解析成了操作 → 误触发。
+    参考文本是指令的句子返回 None，不计入。"""
+    from cockpit import protocol as P
+    from cockpit.agents.passenger import parse
+    state = dict(P.DEFAULT_DEVICE_STATE)
+    if parse(ref, state, seat="front_passenger")["actions"]:
+        return None
+    return bool(parse(hyp, state, seat="front_passenger")["actions"])
+
+
 def run_asr(args):
     from faster_whisper import WhisperModel
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-    from cockpit.edge.server import decode_audio  # 与边缘推理服务同样的解码方式
+    from cockpit.edge.server import clean_asr_text, decode_audio  # 与边缘推理服务同样的解码和文本清理
     refs = {}
     for line in (args.audio / "transcripts.txt").read_text(encoding="utf-8").splitlines():
         if "\t" in line:
@@ -126,27 +179,58 @@ def run_asr(args):
     if not files:
         sys.exit(f"{args.audio}/transcripts.txt 里没有能找到的音频文件；可先运行 experiments/prepare_asr_zh.py")
     print(f"{len(files)} 条音频")
-    prompt = "以下是普通话的句子，使用简体中文。"   # 与边缘推理服务 /asr 的参数保持一致（含 vad_filter）
+    prompt = args.prompt   # 默认与边缘推理服务 /asr 的参数保持一致（含 vad_filter）
     for compute in ("float32", "int8"):
         t = time.perf_counter()
         model = WhisperModel(args.model, device="cpu", compute_type=compute, cpu_threads=args.threads)
         load_ms = (time.perf_counter() - t) * 1000
-        times, errs, audio_s = [], [], 0.0
+        times, errs, errs_norm, matches, triggers, outcomes, audio_s = [], [], [], [], [], [], 0.0
         wave0 = decode_audio(str(files[0]))   # 预热一次（不计时），避免首次推理的初始化开销混进平均时延
         "".join(s.text for s in model.transcribe(wave0, language="zh", beam_size=1, vad_filter=True,
                                                  initial_prompt=prompt)[0])
         for f in files:
-            t = time.perf_counter()
-            segs, info = model.transcribe(decode_audio(str(f)), language="zh", beam_size=1, vad_filter=True,
-                                          initial_prompt=prompt)
-            hyp = "".join(s.text for s in segs)
-            times.append((time.perf_counter() - t) * 1000)
-            errs.append(cer(refs[f.name], hyp))
-            audio_s += info.duration
+            wave = decode_audio(str(f))
+            for rep in range(args.repeat):   # 重复只用于时延统计，文字结果取第一遍
+                t = time.perf_counter()
+                segs, info = model.transcribe(wave, language="zh", beam_size=1, vad_filter=True,
+                                              initial_prompt=prompt)
+                raw = "".join(s.text for s in segs)
+                hyp = clean_asr_text(raw.strip())
+                times.append((time.perf_counter() - t) * 1000)
+                if rep:
+                    continue
+                errs.append(cer(refs[f.name], hyp))
+                errs_norm.append(cer(refs[f.name], hyp, normalize=True))
+                try:
+                    m = action_match(refs[f.name], hyp)
+                    if m is not None:
+                        matches.append(m)
+                    oc = action_outcome(refs[f.name], hyp)
+                    if oc is not None:
+                        outcomes.append(oc)
+                        if oc == "wrong" and args.show:
+                            print(f"    ⚠ 错误操作：「{hyp}」被解析成了与「{refs[f.name]}」不同的设备操作")
+                    ft = false_trigger(refs[f.name], hyp)
+                    if ft is not None:
+                        triggers.append(ft)
+                        if ft and args.show:
+                            print(f"    ⚠ 误触发：「{hyp}」被解析成了设备操作")
+                except Exception as e:   # 解析器不可用时不影响时延和字错率
+                    if args.show:
+                        print("  （跳过指令解析对比：%s）" % e)
+                audio_s += info.duration
+                if args.show:
+                    print(f"  [{compute}] {f.name}  参考：{refs[f.name]}  识别：{hyp}  CER={errs[-1]:.2f}  CER(数字统一)={errs_norm[-1]:.2f}")
         row = {"kind": "asr", "model": f"whisper-{args.model}", "compute_type": compute, "n": len(files),
                "load_ms": round(load_ms), "mean_ms": round(statistics.mean(times), 1),
+               "p50_ms": round(percentile(times, 50), 1), "repeat": args.repeat,
                "p95_ms": round(percentile(times, 95), 1), "audio_s": round(audio_s, 1),
-               "rtf": round(sum(times) / 1000 / max(audio_s, 1e-6), 3), "cer": round(statistics.mean(errs), 4)}
+               "rtf": round(sum(times) / 1000 / max(audio_s * args.repeat, 1e-6), 3), "cer": round(statistics.mean(errs), 4),
+               "cer_norm": round(statistics.mean(errs_norm), 4),
+               "action_acc": round(sum(matches) / len(matches), 3) if matches else None,
+               "action_n": len(matches), "action_miss": outcomes.count("miss"), "action_wrong": outcomes.count("wrong"),
+               "false_triggers": sum(triggers), "false_trigger_n": len(triggers),
+               "prompt": prompt}
         print(row)
         save(row)
 
@@ -165,6 +249,10 @@ def main():
     asr.add_argument("--audio", type=Path, required=True)
     asr.add_argument("--model", default="tiny")
     asr.add_argument("--threads", type=int, default=4)
+    asr.add_argument("--show", action="store_true", help="逐句打印参考文本和识别结果")
+    asr.add_argument("--repeat", type=int, default=1, help="每条音频重复转写几次，只用于时延统计（建议 3）")
+    asr.add_argument("--prompt", default="以下是普通话的句子，使用简体中文。",
+                     help="Whisper initial_prompt；可写入座舱指令词汇（空调、风量、外循环、座椅加热、轻音乐、音量）提高识别率")
     args = ap.parse_args()
     run_image(args) if args.cmd == "image" else run_asr(args)
 

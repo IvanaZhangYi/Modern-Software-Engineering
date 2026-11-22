@@ -47,7 +47,14 @@ FACE_MODEL = Path(os.environ.get(
     "FACE_LANDMARKER", Path(__file__).resolve().parents[2] / "models" / "face_landmarker.task"))
 ASR_MODEL = os.environ.get("ASR_MODEL", "tiny")          # faster-whisper 模型名或本地目录
 ASR_COMPUTE = os.environ.get("ASR_COMPUTE_TYPE", "int8")
-ASR_PROMPT = "以下是普通话的句子，使用简体中文。"
+ASR_PROMPT = os.environ.get("ASR_PROMPT", "以下是普通话的句子，使用简体中文。")   # 可写入座舱指令词汇，见 README
+
+
+def clean_asr_text(text: str) -> str:
+    """去掉汉字 / 数字之间多余的空格和顿号。词汇提示会让 Whisper 把话断成"主驾、温度、调到、二十六度"，
+    指令解析器按连续文字匹配，断开后会漏掉操作；句末标点保留。"""
+    import re
+    return re.sub(r"(?<=[\u4e00-\u9fff0-9])[\s、]+(?=[\u4e00-\u9fff0-9])", "", text)
 
 
 # ================= 纯函数 =================
@@ -114,7 +121,7 @@ class AsrEngines:
             t1 = time.perf_counter()
             segments, info = model.transcribe(decode_audio(path), language="zh", beam_size=1, vad_filter=True,
                                               initial_prompt=ASR_PROMPT)
-            text = "".join(s.text for s in segments).strip()
+            text = clean_asr_text("".join(s.text for s in segments).strip())
             audio_s = round(info.duration, 2)
             name = f"faster-whisper-{ASR_MODEL}"
         t2 = time.perf_counter()
