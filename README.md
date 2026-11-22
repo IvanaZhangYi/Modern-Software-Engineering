@@ -149,9 +149,9 @@ python -m cockpit.cloud_llm 有点闷，想安静一会儿               # 单�
 
 **边缘推理服务的模型**
 
-- 语音转写：faster-whisper，默认 `tiny` + `int8`（环境变量 `ASR_MODEL`、`ASR_COMPUTE_TYPE`），首次使用时从 Hugging Face 下载。`/asr?engine=sensevoice` 可切换到 SenseVoice（需要另外 `pip install funasr torch torchaudio`）。
+- 语音转写：faster-whisper，默认 `tiny` + `int8`（环境变量 `ASR_MODEL`、`ASR_COMPUTE_TYPE`、`ASR_PROMPT`；转写文本会经 `clean_asr_text()` 去掉汉字 / 数字之间多余的顿号和空格），首次使用时从 Hugging Face 下载。`/asr?engine=sensevoice` 可切换到 SenseVoice（需要另外 `pip install funasr torch torchaudio`）。
 - 模型下载过一次后会缓存（Hugging Face 缓存在 `~/.cache/huggingface`），之后可以设 `HF_HUB_OFFLINE=1` 离线启动。如果本机代理（`https_proxy`）不通，下载前先 `env -u https_proxy -u http_proxy ...` 绕过。
-- 本机实测（Tingting 合成语音，单句冒烟，不是系统评测）：faster-whisper tiny 转写一句 1.4–2.2 秒的话约 0.1 秒；FP32 与 int8 的时延、实时率和字错率对比见下文“训练 → 导出 → 量化 → 对比”，尚需跑出结果；tiny 会把同音字认错（如"闷"→"问"），需要更准时可设 `ASR_MODEL=small`。
+- 本机实测（Tingting 合成语音，单句冒烟，不是系统评测）：faster-whisper tiny 转写一句 1.4–2.2 秒的话约 0.1 秒；FP32 与 int8、tiny / base / small 的时延、字错率和指令正确率对比见 [语音转写实验记录](experiments/results/2026-11-22-asr-experiments.md)；tiny 会把同音字认错（如"闷"→"问"），需要更准时可设 `ASR_MODEL=small`。
 - 驾驶行为：`POST /behavior/driver` 上传整帧图片，由 `DRIVER_BEHAVIOR_ONNX=models/driver_behavior_mvit_xxs_128.onnx`（同名 `.json` 写 labels / img_size / mean / std）分类，结果发布到 `cabin/state/driver_behavior`；未配置时返回 503，`/health` 的 `driver_behavior` 字段给出加载状态。**目前只发布分类结果，尚未并入 DMS 的疲劳 / 分心判定**，疲劳和分心仍由 MediaPipe 几何特征（EAR / PERCLOS / 头部姿态）给出。
 - 表情识别：人脸框来自上面的 `face_landmarker.task`；分类默认用 EmotiEffLib 的 ONNX 模型（首次使用时下载到 `~/.emotiefflib`）。本轮训练好的模型可在 `backend/` 下用 `EMOTION_BACKEND=onnx EMOTION_ONNX=models/emotion_mvit_xxs_128.onnx` 加载。
 
@@ -461,4 +461,4 @@ python experiments/proactive_vs_passive.py --patience 30 --duration 300
 5. ~~推荐卡片的确认 / 拒绝、偏好写入 SQLite 并修正环境调节~~
 6. ~~模型训练和实验：MobileViT、量化对比、主动模式与被动模式的对比~~（FER2013 / Revitsone / RAVDESS 训练与评估、ONNX 导出、int8 对比、主动 vs 被动均已完成，见实验记录）
 7. ~~语音情绪接入乘客需求智能体（与表情融合）；自动执行提示等仲裁结果~~
-8. 待完成：Whisper-tiny FP32 / int8 的时延与字错率（`prepare_asr_zh.py` + `bench_latency.py asr`）；MAC-SLU 指令适配与测试脚本；驾驶行为模型并入 DMS 判定（目前只有 `/behavior/driver` 接口）；YawDD 事件标注评估；设计与实验报告
+8. ~~Whisper FP32 / int8 的时延与字错率~~（见 2026-11-22 语音转写实验记录）；待完成：MAC-SLU 指令适配与测试脚本；驾驶行为模型并入 DMS 判定（目前只有 `/behavior/driver` 接口）；YawDD 事件标注评估；设计与实验报告
