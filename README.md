@@ -152,7 +152,7 @@ python -m cockpit.cloud_llm 有点闷，想安静一会儿               # 单�
 - 语音转写：faster-whisper，默认 `tiny` + `int8`（环境变量 `ASR_MODEL`、`ASR_COMPUTE_TYPE`、`ASR_PROMPT`；转写文本会经 `clean_asr_text()` 去掉汉字 / 数字之间多余的顿号和空格），首次使用时从 Hugging Face 下载。`/asr?engine=sensevoice` 可切换到 SenseVoice（需要另外 `pip install funasr torch torchaudio`）。
 - 模型下载过一次后会缓存（Hugging Face 缓存在 `~/.cache/huggingface`），之后可以设 `HF_HUB_OFFLINE=1` 离线启动。如果本机代理（`https_proxy`）不通，下载前先 `env -u https_proxy -u http_proxy ...` 绕过。
 - 本机实测（Tingting 合成语音，单句冒烟，不是系统评测）：faster-whisper tiny 转写一句 1.4–2.2 秒的话约 0.1 秒；FP32 与 int8、tiny / base / small 的时延、字错率和指令正确率对比见 [语音转写实验记录](experiments/results/2026-11-22-asr-experiments.md)；tiny 会把同音字认错（如"闷"→"问"），需要更准时可设 `ASR_MODEL=small`。
-- 驾驶行为：`POST /behavior/driver` 上传整帧图片，由 `DRIVER_BEHAVIOR_ONNX=models/driver_behavior_mvit_xxs_128.onnx`（同名 `.json` 写 labels / img_size / mean / std）分类，结果发布到 `cabin/state/driver_behavior`；未配置时返回 503，`/health` 的 `driver_behavior` 字段给出加载状态。**目前只发布分类结果，尚未并入 DMS 的疲劳 / 分心判定**，疲劳和分心仍由 MediaPipe 几何特征（EAR / PERCLOS / 头部姿态）给出。
+- 驾驶行为：`POST /behavior/driver` 上传整帧图片，由 `DRIVER_BEHAVIOR_ONNX=models/driver_behavior_mvit_xxs_128.onnx`（同名 `.json` 写 labels / img_size / mean / std）分类，结果发布到 `cabin/state/driver_behavior`；未配置时返回 503，`/health` 的 `driver_behavior` 字段给出加载状态。**配置了 `DRIVER_BEHAVIOR_ONNX` 时，行为模型会并入浏览器摄像头的 DMS 判定**（`edge/behavior_fusion.py`）：每帧同时跑行为分类，只在最近 3 秒内持续（跨度 ≥ 2 秒、≥ 70% 的帧）出现置信度 ≥ 0.6 的分心类（打电话、看手机、喝水等）时，把 DMS 判为 `normal` 的状态升级为 `distracted`（`distraction_source: behavior_model`）；`tired` / `asleep` 仍只由 MediaPipe 几何特征（EAR / PERCLOS / 头部姿态）给出，不被行为模型改动。状态里附带 `behavior`、`behavior_confidence`、`behavior_category`、`behavior_inattentive`；行为模型不可用或推理失败时 DMS 照常工作，只附带 `behavior_error`。类别按模型 json 里的 labels 用关键词归类，归错时用环境变量 `DRIVER_BEHAVIOR_MAP='{"Drinking": "safe"}'` 覆盖（取值 safe / distracted / drowsy / dangerous），置信度阈值用 `DRIVER_BEHAVIOR_MIN_CONF` 调整。该融合只在单元测试和模拟下验证过，没有在真实摄像头画面上评估，网络摄像头只拍到脸时行为模型的准确率可能明显低于数据集上的 93.5%。
 - 表情识别：人脸框来自上面的 `face_landmarker.task`；分类默认用 EmotiEffLib 的 ONNX 模型（首次使用时下载到 `~/.emotiefflib`）。本轮训练好的模型可在 `backend/` 下用 `EMOTION_BACKEND=onnx EMOTION_ONNX=models/emotion_mvit_xxs_128.onnx` 加载。
 
 **运行测试**
@@ -163,6 +163,8 @@ python -m pytest tests
 # 前端摄像头共享、释放与权限恢复测试
 cd ../hmi && npm test
 ```
+
+**端到端检查（需要 broker、仲裁器和乘客需求智能体已在运行）**：`python experiments/e2e_notice_check.py` 用 MQTT 驱动两个场景并自动判定——灯光被驾驶员状态占用时，乘客情绪触发的主动服务必须被仲裁器拒绝且 HMI 不出现“已调到 30%”的提示；灯光空闲时，提示必须出现在仲裁器“已执行”之后，撤销恢复到执行前的亮度。结果和修复前后的对比见 [端到端验证记录](experiments/results/2026-11-23-e2e-notice.md)。
 
 ## RAVDESS 语音情绪：训练和接口
 
