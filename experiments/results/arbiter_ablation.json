@@ -1,0 +1,317 @@
+{
+  "arrival": {
+    "probe": {
+      "trace": [
+        [
+          0,
+          26,
+          "executed",
+          26
+        ],
+        [
+          0,
+          21,
+          "executed",
+          21
+        ],
+        [
+          10,
+          22,
+          "executed",
+          22
+        ],
+        [
+          20,
+          23,
+          "executed",
+          23
+        ],
+        [
+          30,
+          24,
+          "executed",
+          24
+        ]
+      ],
+      "conflicts": 3,
+      "overrides": 3,
+      "changes": 5
+    },
+    "scenarios": {
+      "hot_sun": {
+        "discomfort_s": 37.0,
+        "unresolved": 0,
+        "first_response_s": 0.0,
+        "time_to_comfort_s": 6.2,
+        "passenger_ops": 1,
+        "agent_actions": 30,
+        "setpoint_changes": 7,
+        "conflicts": 5,
+        "overrides": 5,
+        "changes": 32,
+        "decisions": 32,
+        "elapsed_ns": 107337
+      },
+      "cold_morning": {
+        "discomfort_s": 55.0,
+        "unresolved": 0,
+        "first_response_s": 0.0,
+        "time_to_comfort_s": 9.2,
+        "passenger_ops": 1,
+        "agent_actions": 32,
+        "setpoint_changes": 7,
+        "conflicts": 4,
+        "overrides": 4,
+        "changes": 34,
+        "decisions": 34,
+        "elapsed_ns": 105250
+      },
+      "air_quality": {
+        "discomfort_s": 4.0,
+        "unresolved": 0,
+        "first_response_s": 1.0,
+        "time_to_comfort_s": 4.0,
+        "passenger_ops": 0,
+        "agent_actions": 4,
+        "setpoint_changes": 0,
+        "conflicts": 0,
+        "overrides": 0,
+        "changes": 4,
+        "decisions": 4,
+        "elapsed_ns": 13000
+      },
+      "hot_crowded": {
+        "discomfort_s": 40.0,
+        "unresolved": 0,
+        "first_response_s": 0.8,
+        "time_to_comfort_s": 8.0,
+        "passenger_ops": 0,
+        "agent_actions": 16,
+        "setpoint_changes": 6,
+        "conflicts": 0,
+        "overrides": 0,
+        "changes": 16,
+        "decisions": 16,
+        "elapsed_ns": 45670
+      }
+    },
+    "totals": {
+      "conflicts": 9,
+      "overrides": 9,
+      "changes": 86,
+      "discomfort_s": 136.0,
+      "passenger_ops": 2,
+      "mean_decide_us": 3.15
+    }
+  },
+  "same_tick": {
+    "probe": {
+      "trace": [
+        [
+          0,
+          26,
+          "executed",
+          26
+        ],
+        [
+          0,
+          21,
+          "rejected",
+          26
+        ],
+        [
+          10,
+          22,
+          "executed",
+          22
+        ],
+        [
+          20,
+          23,
+          "executed",
+          23
+        ],
+        [
+          30,
+          24,
+          "executed",
+          24
+        ]
+      ],
+      "conflicts": 3,
+      "overrides": 2,
+      "changes": 4
+    },
+    "scenarios": {
+      "hot_sun": {
+        "discomfort_s": 36.0,
+        "unresolved": 0,
+        "first_response_s": 0.0,
+        "time_to_comfort_s": 6.0,
+        "passenger_ops": 1,
+        "agent_actions": 27,
+        "setpoint_changes": 6,
+        "conflicts": 5,
+        "overrides": 3,
+        "changes": 29,
+        "decisions": 31,
+        "elapsed_ns": 84666
+      },
+      "cold_morning": {
+        "discomfort_s": 52.0,
+        "unresolved": 0,
+        "first_response_s": 0.0,
+        "time_to_comfort_s": 8.7,
+        "passenger_ops": 1,
+        "agent_actions": 31,
+        "setpoint_changes": 7,
+        "conflicts": 5,
+        "overrides": 3,
+        "changes": 33,
+        "decisions": 35,
+        "elapsed_ns": 95208
+      },
+      "air_quality": {
+        "discomfort_s": 4.0,
+        "unresolved": 0,
+        "first_response_s": 1.0,
+        "time_to_comfort_s": 4.0,
+        "passenger_ops": 0,
+        "agent_actions": 4,
+        "setpoint_changes": 0,
+        "conflicts": 0,
+        "overrides": 0,
+        "changes": 4,
+        "decisions": 4,
+        "elapsed_ns": 12332
+      },
+      "hot_crowded": {
+        "discomfort_s": 40.0,
+        "unresolved": 0,
+        "first_response_s": 0.8,
+        "time_to_comfort_s": 8.0,
+        "passenger_ops": 0,
+        "agent_actions": 16,
+        "setpoint_changes": 6,
+        "conflicts": 0,
+        "overrides": 0,
+        "changes": 16,
+        "decisions": 16,
+        "elapsed_ns": 42332
+      }
+    },
+    "totals": {
+      "conflicts": 10,
+      "overrides": 6,
+      "changes": 82,
+      "discomfort_s": 132.0,
+      "passenger_ops": 2,
+      "mean_decide_us": 2.73
+    }
+  },
+  "hold": {
+    "probe": {
+      "trace": [
+        [
+          0,
+          26,
+          "executed",
+          26
+        ],
+        [
+          0,
+          21,
+          "rejected",
+          26
+        ],
+        [
+          10,
+          22,
+          "rejected",
+          26
+        ],
+        [
+          20,
+          23,
+          "rejected",
+          26
+        ],
+        [
+          30,
+          24,
+          "executed",
+          24
+        ]
+      ],
+      "conflicts": 3,
+      "overrides": 0,
+      "changes": 2
+    },
+    "scenarios": {
+      "hot_sun": {
+        "discomfort_s": 36.0,
+        "unresolved": 0,
+        "first_response_s": 0.0,
+        "time_to_comfort_s": 6.0,
+        "passenger_ops": 1,
+        "agent_actions": 26,
+        "setpoint_changes": 6,
+        "conflicts": 5,
+        "overrides": 0,
+        "changes": 28,
+        "decisions": 33,
+        "elapsed_ns": 77788
+      },
+      "cold_morning": {
+        "discomfort_s": 55.0,
+        "unresolved": 0,
+        "first_response_s": 0.0,
+        "time_to_comfort_s": 9.2,
+        "passenger_ops": 1,
+        "agent_actions": 30,
+        "setpoint_changes": 7,
+        "conflicts": 6,
+        "overrides": 0,
+        "changes": 32,
+        "decisions": 38,
+        "elapsed_ns": 98172
+      },
+      "air_quality": {
+        "discomfort_s": 4.0,
+        "unresolved": 0,
+        "first_response_s": 1.0,
+        "time_to_comfort_s": 4.0,
+        "passenger_ops": 0,
+        "agent_actions": 4,
+        "setpoint_changes": 0,
+        "conflicts": 0,
+        "overrides": 0,
+        "changes": 4,
+        "decisions": 4,
+        "elapsed_ns": 11041
+      },
+      "hot_crowded": {
+        "discomfort_s": 40.0,
+        "unresolved": 0,
+        "first_response_s": 0.8,
+        "time_to_comfort_s": 8.0,
+        "passenger_ops": 0,
+        "agent_actions": 16,
+        "setpoint_changes": 6,
+        "conflicts": 0,
+        "overrides": 0,
+        "changes": 16,
+        "decisions": 16,
+        "elapsed_ns": 37039
+      }
+    },
+    "totals": {
+      "conflicts": 11,
+      "overrides": 0,
+      "changes": 80,
+      "discomfort_s": 135.0,
+      "passenger_ops": 2,
+      "mean_decide_us": 2.46
+    }
+  }
+}

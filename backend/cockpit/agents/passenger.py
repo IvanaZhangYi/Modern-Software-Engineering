@@ -278,15 +278,22 @@ class AutoExecutionTracker:
         for rid in request_ids:
             self.index[rid] = gid
 
-    def on_decision(self, decision: dict) -> dict | None:
+    def on_decision(self, decision: dict, now=None) -> dict | None:
         gid = self.index.get(decision.get("request_id"))
         group = self.groups.get(gid) if gid else None
-        if group is None:
+        if group is None or decision["request_id"] in group["decisions"]:
+            return None
+        if now is not None and now >= group["deadline"]:
+            self._finish(gid)
             return None
         group["decisions"][decision["request_id"]] = decision
         if len(group["decisions"]) < len(group["ids"]):
             return None
         return self._finish(gid)
+
+    def clear(self):
+        self.groups.clear()
+        self.index.clear()
 
     def discard(self, kind: str):
         """丢弃某类还在等仲裁结果的自动执行（例如演示复位后，旧一轮的裁决不能再弹提示）。"""
@@ -295,7 +302,7 @@ class AutoExecutionTracker:
                 self.index.pop(rid, None)
 
     def expire(self, now: float) -> list[dict]:
-        return [self._finish(gid) for gid in [g for g, v in self.groups.items() if v["deadline"] < now]]
+        return [self._finish(gid) for gid in [g for g, v in self.groups.items() if v["deadline"] <= now]]
 
     def _finish(self, gid: str) -> dict:
         group = self.groups.pop(gid)
@@ -304,7 +311,9 @@ class AutoExecutionTracker:
             self.index.pop(rid, None)
             d = group["decisions"].get(rid)
             if d and d.get("outcome") == EXECUTED:
-                executed.append((group["actions"][i], group["previous"][i]))
+                action, before = group["actions"][i], group["previous"][i]
+                executed.append(({**action, "value": d.get("value", action.get("value"))},
+                                 {**before, "value": d.get("previous_value", before.get("value"))}))
             else:
                 skipped.append({"action": group["actions"][i], "outcome": (d or {}).get("outcome", "timeout"),
                                 "note": (d or {}).get("note")})
@@ -360,6 +369,14 @@ def main():
     demo_reset = {"targets": {}, "started": 0.0, "error": ""}
     last_emotion = {"label": None, "face": None}   # label：融合后；face：仅表情
     last_speech = {"label": None, "conf": 0.0, "t": 0.0}
+    voices, faces = {}, {}
+
+    def clear_emotion():
+        voices.clear()
+        faces.clear()
+        last_speech.update(label=None, conf=0, t=0)
+        last_emotion.update(face=None, label=None)
+
     t0 = time.monotonic()
 
     def emotion_service_status():
@@ -384,6 +401,7 @@ def main():
                 demo_reset.update(targets={}, error="")
         if payload.get("reset") is True:
             trigger.reset()
+            clear_emotion()
             if trigger.mode == "demo":
                 # 一次按钮恢复下一轮演示所需的完整状态，旧反馈不能影响新一轮。
                 for store in (pending, notices):
@@ -418,8 +436,20 @@ def main():
         """低风险操作：先发请求，等仲裁器裁决为 executed 后才发提示（见 on_decision / expire）。"""
         nid = uuid.uuid4().hex[:10]
         previous = [{**a, "value": device_state.get(P.setting_key(a["device"], a["action"]))} for a in actions]
-        ids = request(actions, f"主动服务：{title}（低风险，自动执行）")
-        auto.start(nid, kind, title, actions, previous, ids, time.monotonic())
+        requests = [make_request(NAME, "passenger_explicit", a["device"], a["action"], a["value"],
+                                 f"主动服务：{title}（低风险，自动执行）", a.get("hold_s")) for a in actions]
+        auto.start(nid, kind, title, actions, previous, [r["request_id"] for r in requests], time.monotonic())
+        for req in requests:
+            node.publish(P.CMD_REQUEST.format(device=req["device"]), req)
+
+    @node.on(P.SIM_RESET)
+    def reset_inflight(topic, payload):
+        auto.clear()
+        clear_emotion()
+        notices.clear()
+        pending.clear()
+        trigger.reset()
+        emotion_service_status()
 
     def publish_notice(result):
         if not result["actions"]:
@@ -457,7 +487,7 @@ def main():
 
     @node.on(P.DECISION)
     def on_decision(topic, d):
-        if (result := auto.on_decision(d)) is not None:
+        if (result := auto.on_decision(d, time.monotonic())) is not None:
             publish_notice(result)
         w = waiting.get(d.get("request_id"))
         if w:
@@ -547,8 +577,10 @@ def main():
         if result["needs_cloud"]:
             start_assistant(text, payload.get("seat", "front_passenger"), emotion)
 
-    def process_emotion():
+    def process_emotion(seat):
         """表情 / 语音融合后的标签送入触发器；表情和语音任一路来新结果时都会调用。"""
+        last_emotion["face"] = faces.get(seat)
+        last_speech.update(voices.get(seat, dict(label=None, conf=0, t=0)))
         sp = last_speech
         speech = sp["label"] if sp["label"] and time.monotonic() - sp["t"] <= SPEECH_TTL_S else None
         label = fuse_emotion(last_emotion["face"], speech, sp["conf"])
@@ -571,16 +603,22 @@ def main():
 
     @node.on(P.PASSENGER_EMOTION)
     def on_emotion(topic, payload):
-        last_emotion["face"] = payload.get("emotion") if payload.get("face", True) else None
-        process_emotion()
+        seat = payload.get("seat", "front_passenger")
+        if seat not in ("front_passenger", "rear_left", "rear_right"):
+            return
+        faces[seat] = payload.get("emotion") if payload.get("face", True) else None
+        process_emotion(seat)
 
     @node.on(P.PASSENGER_SPEECH_EMOTION)
     def on_speech_emotion(topic, payload):
-        if payload.get("seat") == "driver":
-            return   # 驾驶员的语音不触发乘客主动服务
-        last_speech.update(label=payload.get("emotion"), conf=float(payload.get("confidence") or 0.0),
-                           t=time.monotonic())
-        process_emotion()
+        seat = payload.get("seat", "front_passenger")
+        conf = payload.get("confidence", 0)
+        if seat not in ("front_passenger", "rear_left", "rear_right"):
+            return
+        if not isinstance(conf, (int, float)) or not 0 <= conf <= 1:
+            return
+        voices[seat] = dict(label=payload.get("emotion"), conf=conf, t=time.monotonic())
+        process_emotion(seat)
 
     @node.on(P.HMI_FEEDBACK)
     def on_feedback(topic, fb):

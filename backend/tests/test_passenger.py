@@ -431,3 +431,26 @@ def test_speech_expires_and_driver_speech_is_ignored(emotion_service):
     now[0] += 11                                   # 超过 10 秒有效期
     face(node, "neutral")
     assert fusion(node)["fused"] == "neutral"
+
+
+def test_reset_drops_late_decisions(emotion_service):
+    from cockpit import protocol as P
+    node, _ = emotion_service
+    node.negative()
+    node.negative()
+    node.reset()
+    node.flush_commands()
+    assert not any(t == P.HMI_NOTICE for t, _ in node.messages)
+
+
+@pytest.mark.parametrize("seat,delay,expected", [
+    ("driver", 0, True), ("rear_left", 0, True), ("front_passenger", 0, False), ("front_passenger", 11, True)])
+def test_speech_scope(emotion_service, seat, delay, expected):
+    from cockpit import protocol as P
+    node, now = emotion_service
+    node.emit(P.PASSENGER_SPEECH_EMOTION, {"seat": seat, "emotion": "calm", "confidence": .8})
+    now[0] += delay
+    node.negative()
+    node.negative()
+    node.flush_commands()
+    assert any(t == P.HMI_NOTICE for t, _ in node.messages) == expected

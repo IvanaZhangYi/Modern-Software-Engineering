@@ -2,6 +2,8 @@
 
 import time
 
+from .behavior_fusion import BehaviorFusion
+
 from ..agents.driver_monitor import (
     ALERT, DmsConfig, DmsFrame, DriverStateMachine, PoseCalibrator,
     _make_landmarker, euler_from_matrix, landmark_metrics,
@@ -14,9 +16,11 @@ class BrowserDms:
         self.landmarker = None
         self.last_ms = 0
         self.last_frame = None
+        self.behavior = BehaviorFusion()
         self.reset()
 
     def reset(self):
+        self.behavior.reset()
         self.cfg = DmsConfig()
         self.sm = DriverStateMachine(self.cfg)
         self.calib = PoseCalibrator(3.0)

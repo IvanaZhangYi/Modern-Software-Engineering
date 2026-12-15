@@ -20,7 +20,13 @@ from collections import deque
 
 log = logging.getLogger(__name__)
 
-MIN_CONF = float(os.environ.get("DRIVER_BEHAVIOR_MIN_CONF", 0.6))
+try:
+    MIN_CONF = float(os.environ.get("DRIVER_BEHAVIOR_MIN_CONF", 0.6))
+    if not 0 <= MIN_CONF <= 1:
+        raise ValueError
+except ValueError:
+    log.warning("DRIVER_BEHAVIOR_MIN_CONF 无效，使用默认值 0.6")
+    MIN_CONF = 0.6
 WINDOW_S = 3.0
 MIN_SPAN_S = 2.0
 ON_RATIO = 0.7
@@ -60,7 +66,8 @@ def categorize(label: str, mapping: dict | None = None) -> str:
 class BehaviorTracker:
     """每个摄像头连接一个实例：把逐帧分类结果平滑成“持续分心”的判断。"""
 
-    def __init__(self, clock=time.monotonic):
+    def __init__(self, clock=time.monotonic, min_conf=MIN_CONF):
+        self.min_conf = min_conf
         self.clock = clock
         self.samples = deque()   # (t, inattentive: bool)
         self.active = False
@@ -71,7 +78,7 @@ class BehaviorTracker:
 
     def feed(self, category: str, confidence: float) -> bool:
         now = self.clock()
-        self.samples.append((now, category in INATTENTIVE and confidence >= MIN_CONF))
+        self.samples.append((now, category in INATTENTIVE and confidence >= self.min_conf))
         while self.samples and now - self.samples[0][0] > WINDOW_S:
             self.samples.popleft()
         span = self.samples[-1][0] - self.samples[0][0]
@@ -83,10 +90,10 @@ class BehaviorTracker:
         return self.active
 
 
-def fuse_state(state: dict, tracker: BehaviorTracker, result: dict, alert_map: dict | None = None) -> dict:
+def fuse_state(state: dict, tracker: BehaviorTracker, result: dict, alert_map: dict | None = None, mapping=None) -> dict:
     """result 是 DriverBehaviorClassifier.classify 的返回值。返回融合后的新状态字典。"""
     label, conf = result["behavior"], float(result["confidence"])
-    category = categorize(label)
+    category = categorize(label, mapping)
     active = tracker.feed(category, conf)
     out = {**state, "behavior": label, "behavior_confidence": round(conf, 3),
            "behavior_category": category, "behavior_inattentive": active}
@@ -106,3 +113,36 @@ def apply_behavior(classifier, tracker: BehaviorTracker, rgb, state: dict, alert
         log.warning("驾驶行为模型推理失败：%s", e)
         return {**state, "behavior_error": str(e)}
     return fuse_state(state, tracker, result, alert_map)
+
+
+class BehaviorFusion:
+    """每个 DMS 会话独立计时，与 HTTP 接口共享带锁的分类器。"""
+    def __init__(self):
+        self.path = os.getenv("DRIVER_BEHAVIOR_ONNX")
+        self.classifier = None
+        self.mapping = None
+        self.reset()
+
+    def reset(self):
+        self.error = None
+        self.tracker = None
+
+    def predict(self, rgb):
+        if self.classifier is None:
+            from .server import DriverBehaviorClassifier
+            self.classifier = DriverBehaviorClassifier()
+        return self.classifier.classify(rgb)
+
+    def apply(self, state, rgb, alerts):
+        if not self.path or state.get("calibrating"):
+            return state
+        try:
+            result = self.predict(rgb)
+            if self.tracker is None:
+                self.tracker = BehaviorTracker()
+            self.error = None
+            return fuse_state(state, self.tracker, result, alerts, self.mapping)
+        except Exception as exc:
+            self.error = str(exc)
+            self.tracker = None
+            return {**state, "behavior_error": self.error}

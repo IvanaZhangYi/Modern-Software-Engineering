@@ -452,4 +452,22 @@ python experiments/proactive_vs_passive.py --patience 30 --duration 300
 | 暴晒 + 4 人 | 主动 | 40 → 40 | 8.0 → 8.0 | 0 → 0 |
 | | 被动 | 138 → 163 | 69.0 → 81.5 | 2 → 3 |
 
-两人 + 强日晒场景：乘客说"有点热"后只降 1℃、占用 30 秒，不再过冲到冷，环境智能体 30 秒后就能接手，不适总时长从 92 秒降到 36 秒，乘客只需开口一次。代价是被动模式（没有环境智能体兜底）下，每句话只调 1℃，乘客要多说几次才能达到舒适，不适时间也更长。这反过来说明体感指令的小步长需要主动调节配合；如果要兼顾纯被动的场景，可以让体感指令的步长随车内温度偏离程度变化（偏离大时一次调 2℃）。
+两人 + 强日晒场景：乘客说"有点热"后只降 1℃、占用 30 秒，不再过冲到冷，环境智能体 30 秒后就能接手，不适总时长从 92 秒降到 36 秒，乘客只需开口一次。代价是被动模式（没有环境智能体兜底）下，每句话只调 1℃，乘客要多说几次才能达到舒适，不适时间也更长。这反过来说明体感指令的小步长需要主动调节配合；如果要兼顾纯被动的场景，可以让体感指令的步长随车内温度偏离程度变化（偏离大时一次调 2℃）。## 本机验证与复现
+
+在项目根目录启动，使用已有后端虚拟环境及 hmi 的 Node.js 依赖。联调脚本自动启动独立的本机代理、仿真器、乘客与环境智能体和仲裁器，使用临时数据库，不需要预先启动系统。
+
+```sh
+(cd backend && .venv/bin/python -m pytest -q)
+(cd hmi && npm test)
+backend/.venv/bin/python experiments/e2e_notice_local.py
+backend/.venv/bin/python experiments/scenario_check.py
+backend/.venv/bin/python experiments/bench_mqtt_latency.py
+backend/.venv/bin/python experiments/arbiter_ablation.py
+```
+
+- 灯光请求按请求编号跟踪，3 秒超时。拒绝、无变化、超时、复位后的迟到结果不显示成功提示。撤销使用仲裁器记录的执行前亮度，撤销本身也要重新接受仲裁。联调结果见 [通知与撤销检查](experiments/results/notice_check.txt)。
+- [仲裁策略实验](experiments/results/arbiter_ablation.json)对比到达顺序、同一时刻优先级、优先级加占用机制。实验只在临时库运行。四个场景都使用主动模式，统计乘客指令生效后 30 秒内同一设置项的冲突和实际改写。固定序列另测第 30 秒到期行为。重跑会更新汇总文件，微秒级计时随负载波动。
+- 浏览器 DMS 可在 backend 目录用 `DRIVER_BEHAVIOR_ONNX=models/driver_behavior_mvit_xxs_128.onnx .venv/bin/python -m cockpit.edge.server` 启用全帧行为模型。同名 JSON 提供预处理参数和类别。`DRIVER_BEHAVIOR_MIN_CONF` 默认 0.6，`DRIVER_BEHAVIOR_MAP` 可传如 `{"turning":"unknown"}` 的 JSON。仅在几何状态为 normal 且 3 秒窗口已有至少 2 秒样本、分心占比达到 70% 时升级，低于 40% 解除。推理失败时本帧保留几何判定。仅作原型验证，未评估真实车内画面。
+- 语音评测可用 `ASR_PROMPT` 指定词汇提示。准备独立的录音与 transcripts.txt 后运行 `backend/.venv/bin/python experiments/bench_latency.py asr --audio experiments/data/asr_zh --model tiny --repeat 3`。重复推理只增加时延观测次数。[历史记录](experiments/results/2026-11-22-asr-experiments.md)含 24 条录音的分组统计，Windows CPU 时延单独列示。原始录音未入库。
+
+本地补充的 [五场景检查](experiments/scenario_check.py) 在独立代理和临时数据库中运行，输出 JSON，见[场景记录](experiments/results/scenarios-1215.json)。[时延统计](experiments/bench_mqtt_latency.py) 默认只读查询报告附录指定时间段，支持 --db、--start、--end（毫秒），见[时延分布](experiments/results/mqtt-latency-1215.json)。若使用已有演示系统并需要暂停截图，使用上游脚本 `python experiments/e2e_notice_check.py --pause`。

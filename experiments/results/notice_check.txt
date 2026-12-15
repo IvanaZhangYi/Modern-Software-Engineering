@@ -1,0 +1,11 @@
+PASS A 驾驶状态占用灯光
+PASS A 自动请求被拒
+PASS A 拒绝来源正确
+PASS A 超过跟踪期限仍无提示
+PASS A 亮度保持 80
+PASS B 复位至 70
+PASS B 裁决执行
+PASS B 唯一提示晚于裁决
+PASS B 亮度与提示一致
+PASS B 撤销后恢复 70
+10/10

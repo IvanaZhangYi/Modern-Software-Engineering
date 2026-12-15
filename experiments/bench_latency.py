@@ -169,17 +169,19 @@ def false_trigger(ref: str, hyp: str):
 def run_asr(args):
     from faster_whisper import WhisperModel
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
-    from cockpit.edge.server import clean_asr_text, decode_audio  # 与边缘推理服务同样的解码和文本清理
+    from cockpit.edge.server import ASR_PROMPT, clean_asr_text, decode_audio  # 与边缘推理服务同样的解码和文本清理
     refs = {}
     for line in (args.audio / "transcripts.txt").read_text(encoding="utf-8").splitlines():
         if "\t" in line:
             name, text = line.split("\t", 1)
             refs[name.strip()] = text.strip()
     files = [args.audio / n for n in refs if (args.audio / n).exists()]
+    if len(files) != len(refs) or args.repeat < 1:
+        sys.exit("请提供完整录音和正整数重复次数")
     if not files:
         sys.exit(f"{args.audio}/transcripts.txt 里没有能找到的音频文件；可先运行 experiments/prepare_asr_zh.py")
     print(f"{len(files)} 条音频")
-    prompt = args.prompt   # 默认与边缘推理服务 /asr 的参数保持一致（含 vad_filter）
+    prompt = ASR_PROMPT if args.prompt is None else args.prompt   # 默认与边缘推理服务 /asr 的参数保持一致（含 vad_filter）
     for compute in ("float32", "int8"):
         t = time.perf_counter()
         model = WhisperModel(args.model, device="cpu", compute_type=compute, cpu_threads=args.threads)
@@ -251,7 +253,7 @@ def main():
     asr.add_argument("--threads", type=int, default=4)
     asr.add_argument("--show", action="store_true", help="逐句打印参考文本和识别结果")
     asr.add_argument("--repeat", type=int, default=1, help="每条音频重复转写几次，只用于时延统计（建议 3）")
-    asr.add_argument("--prompt", default="以下是普通话的句子，使用简体中文。",
+    asr.add_argument("--prompt", default=None,
                      help="Whisper initial_prompt；可写入座舱指令词汇（空调、风量、外循环、座椅加热、轻音乐、音量）提高识别率")
     args = ap.parse_args()
     run_image(args) if args.cmd == "image" else run_asr(args)

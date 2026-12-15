@@ -311,6 +311,7 @@ def create_app(mqtt_enabled: bool | None = None):
         owner = uuid.uuid4().hex
         driver_owner = owner
         dms = BrowserDms(FACE_MODEL)
+        dms.behavior.classifier = behaviors
 
         def heartbeat(active=True, calibrating=False):
             publish(P.DMS_STATUS, {"active": active, "calibrating": calibrating,
@@ -318,8 +319,6 @@ def create_app(mqtt_enabled: bool | None = None):
 
         try:
             await ws.send_json({"ready": True})
-            from .behavior_fusion import BehaviorTracker, apply_behavior
-            tracker = BehaviorTracker()   # 驾驶行为模型只在配置了 DRIVER_BEHAVIOR_ONNX 时参与
             while True:
                 # 空闲连接释放模型和数据源，避免关页 / 断网后继续占用。
                 message = await asyncio.wait_for(ws.receive(), timeout=5.0)
@@ -328,7 +327,6 @@ def create_app(mqtt_enabled: bool | None = None):
                 if message.get("text"):
                     if message["text"] == "calibrate":
                         dms.reset()
-                        tracker.reset()
                         await ws.send_json({"calibrating": True, "progress": 0})
                     else:
                         raise ValueError("不支持的摄像头指令")
@@ -337,7 +335,7 @@ def create_app(mqtt_enabled: bool | None = None):
                 result = await run_in_threadpool(dms.process, rgb, dict(steering_grip))
                 if behaviors.path is not None and not result.get("calibrating"):
                     from ..agents.driver_monitor import ALERT
-                    result = await run_in_threadpool(apply_behavior, behaviors, tracker, rgb, result, ALERT)
+                    result = await run_in_threadpool(dms.behavior.apply, result, rgb, ALERT)
                 heartbeat(calibrating=result.get("calibrating", False))
                 if not result.get("calibrating"):
                     publish(P.DRIVER_STATE, dict(result))

@@ -71,10 +71,10 @@ def discomforts(c: Cabin) -> set[str]:
     return out
 
 
-def run(conn, run_id: str, scenario: str, mode: str, duration_s: float, patience_s: float, cooldown_s: float = 60):
+def run(conn, run_id: str, scenario: str, mode: str, duration_s: float, patience_s: float, cooldown_s: float = 60, *, arbiter_factory=Arbiter):
     cabin = Cabin()
     SCENARIOS[scenario](cabin)
-    arb = Arbiter(request_ttl_ms=10**9)
+    arb = arbiter_factory(request_ttl_ms=10**9)
     policy = EnvironmentPolicy(TARGET)
     last_sent: dict = {}
     since: dict[str, float] = {}      # 不适类型 -> 开始时间

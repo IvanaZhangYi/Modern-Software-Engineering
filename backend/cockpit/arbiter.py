@@ -124,6 +124,7 @@ class Arbiter:
         if self.state.get(key) == value:
             decision["outcome"] = "unchanged"
         else:
+            decision["previous_value"] = self.state.get(key)
             self.state[key] = value
             decision["outcome"] = "executed"
         return decision

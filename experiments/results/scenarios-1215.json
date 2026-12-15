@@ -1,0 +1,218 @@
+[
+  {
+    "scenario": "fatigue",
+    "passed": true,
+    "duration_s": 28,
+    "levels": [
+      "asleep",
+      "normal",
+      "tired"
+    ],
+    "alerts": {},
+    "decisions": [
+      [
+        "environment",
+        "set_temp",
+        22.0,
+        "executed"
+      ],
+      [
+        "environment",
+        "fan",
+        5,
+        "executed"
+      ],
+      [
+        "environment",
+        "brightness",
+        80,
+        "executed"
+      ],
+      [
+        "environment",
+        "set_temp",
+        24.0,
+        "executed"
+      ],
+      [
+        "environment",
+        "fan",
+        2,
+        "executed"
+      ],
+      [
+        "environment",
+        "brightness",
+        20,
+        "executed"
+      ]
+    ]
+  },
+  {
+    "scenario": "cold_conflict",
+    "passed": true,
+    "duration_s": 32,
+    "levels": [
+      "normal"
+    ],
+    "alerts": {},
+    "decisions": [
+      [
+        "environment",
+        "set_temp",
+        21.0,
+        "executed"
+      ],
+      [
+        "environment",
+        "set_temp_passenger",
+        21.0,
+        "executed"
+      ],
+      [
+        "environment",
+        "fan",
+        5,
+        "executed"
+      ],
+      [
+        "passenger",
+        "set_temp_passenger",
+        22.0,
+        "executed"
+      ],
+      [
+        "passenger",
+        "fan",
+        4,
+        "executed"
+      ],
+      [
+        "environment",
+        "set_temp_passenger",
+        null,
+        "rejected"
+      ],
+      [
+        "environment",
+        "fan",
+        null,
+        "rejected"
+      ]
+    ]
+  },
+  {
+    "scenario": "air_quality",
+    "passed": true,
+    "duration_s": 40,
+    "levels": [
+      "normal"
+    ],
+    "alerts": {},
+    "decisions": [
+      [
+        "environment",
+        "fan",
+        4,
+        "executed"
+      ],
+      [
+        "environment",
+        "air_mode",
+        "fresh",
+        "executed"
+      ],
+      [
+        "environment",
+        "fan",
+        6,
+        "executed"
+      ],
+      [
+        "environment",
+        "fan",
+        4,
+        "executed"
+      ]
+    ]
+  },
+  {
+    "scenario": "collision",
+    "passed": true,
+    "duration_s": 14,
+    "levels": [
+      "normal"
+    ],
+    "alerts": {
+      "warning": [
+        "normal",
+        4.0,
+        4.0
+      ],
+      "critical": [
+        "normal",
+        2.4,
+        4.0
+      ],
+      "none": [
+        "normal",
+        4.09,
+        4.0
+      ]
+    },
+    "decisions": [
+      [
+        "safety",
+        "pretension",
+        true,
+        "executed"
+      ],
+      [
+        "safety",
+        "pretension",
+        false,
+        "executed"
+      ]
+    ]
+  },
+  {
+    "scenario": "distracted_collision",
+    "passed": true,
+    "duration_s": 14,
+    "levels": [
+      "distracted",
+      "normal"
+    ],
+    "alerts": {
+      "warning": [
+        "distracted",
+        5.6,
+        5.6
+      ],
+      "critical": [
+        "distracted",
+        3.4,
+        5.6
+      ],
+      "none": [
+        "distracted",
+        6.36,
+        5.6
+      ]
+    },
+    "decisions": [
+      [
+        "safety",
+        "pretension",
+        true,
+        "executed"
+      ],
+      [
+        "safety",
+        "pretension",
+        false,
+        "executed"
+      ]
+    ]
+  }
+]
