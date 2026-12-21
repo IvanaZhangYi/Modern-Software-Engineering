@@ -10,7 +10,7 @@ const rows = computed(() => {
   const list = cabin.decisions.filter((d) => showUnchanged.value || d.outcome !== 'unchanged')
   return props.limit ? list.slice(0, props.limit) : list
 })
-const OUTCOME = { executed: '执行', rejected: '拒绝', unchanged: '无变化' }
+const OUTCOME = { executed: '执行', merged: '合并', failed: '失败', timeout: '超时', rejected: '拒绝', unchanged: '无变化' }
 const noteText = (d) => {
   if (!d.blocked_by) return d.note
   const by = `${AGENT_LABEL[d.blocked_by.source] || d.blocked_by.source}（${PRIORITY_LABEL[d.blocked_by.priority] || d.blocked_by.priority}）`
@@ -30,7 +30,7 @@ const time = (ts) => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })
         <div class="head">
           <span class="outcome">{{ OUTCOME[d.outcome] }}</span>
           <span>{{ SETTING_LABEL[`${d.device}.${d.action}`] || `${d.device}.${d.action}` }}
-            → {{ formatSetting(`${d.device}.${d.action}`, d.requested_value) }}</span>
+            → {{ formatSetting(`${d.device}.${d.action}`, d.outcome === 'merged' || d.outcome === 'executed' ? d.value : d.requested_value) }}</span>
           <span class="muted t">{{ time(d.ts) }}</span>
         </div>
         <div class="muted small">
@@ -50,11 +50,11 @@ h2 { display: flex; justify-content: space-between; align-items: center; }
 ul { list-style: none; margin: 0; padding: 0; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
 li { border-left: 3px solid var(--line); padding: 4px 10px; }
 li.executed { border-color: var(--ok); }
-li.rejected { border-color: var(--danger); }
+li.failed, li.timeout, li.rejected { border-color: var(--danger); }
 .head { display: flex; gap: 8px; align-items: baseline; font-size: 14px; }
 .outcome { font-weight: 700; }
-li.executed .outcome { color: var(--ok); }
-li.rejected .outcome { color: var(--danger); }
+li.merged .outcome, li.executed .outcome { color: var(--ok); }
+li.failed .outcome, li.timeout .outcome, li.rejected .outcome { color: var(--danger); }
 .t { margin-left: auto; font-size: 12px; }
 .small { font-size: 12px; }
 .note { color: var(--warn); }

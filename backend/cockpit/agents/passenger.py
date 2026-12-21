@@ -18,12 +18,12 @@
 import logging
 import math
 import re
-import threading
 import time
 import uuid
 from collections import deque
 
-from .. import agent_react
+from .. import cloud_llm
+from ..negotiation import participate
 from .. import protocol as P
 from ..arbiter import make_request
 from ..bus import AgentNode, setup_logging
@@ -361,6 +361,7 @@ def describe(actions: list[dict], verb: bool = True) -> str:
 def main():
     setup_logging()
     node = AgentNode(NAME)
+    participate(node, NAME)
     device_state: dict = dict(P.DEFAULT_DEVICE_STATE)
     pending: dict[str, dict] = {}   # 推荐 id -> 推荐内容（等待乘客确认）
     notices: dict[str, dict] = {}   # 自动执行 id -> {actions, previous}（可撤销）
@@ -411,7 +412,7 @@ def main():
                 demo_reset.update(targets={"media.playlist": "off", "cabin_light.brightness": 70},
                                   started=time.monotonic(), error="")
                 request([{"device": "media", "action": "playlist", "value": "off"},
-                         {"device": "cabin_light", "action": "brightness", "value": 70}],
+                         {"device": "cabin_light", "action": "brightness", "value": 70, "hold_s": 0}],
                         "乘客重置主动服务演示：关闭音乐、灯光恢复 70%")
         emotion_service_status()
 
@@ -424,8 +425,8 @@ def main():
             ids.append(req["request_id"])
         return ids
 
-    def recommend(kind, title, actions, reply="", source="rules", extra=None):
-        rid = uuid.uuid4().hex[:10]
+    def recommend(kind, title, actions, reply="", source="rules", extra=None, rid=None):
+        rid = rid or uuid.uuid4().hex[:10]
         rec = {"recommendation_id": rid, "kind": kind, "title": title, "text": describe(actions),
                "actions": actions, "reply": reply, "source": source, "expires_s": 60, **(extra or {})}
         pending[rid] = {**rec, "expires": time.monotonic() + 60}
@@ -436,7 +437,7 @@ def main():
         """低风险操作：先发请求，等仲裁器裁决为 executed 后才发提示（见 on_decision / expire）。"""
         nid = uuid.uuid4().hex[:10]
         previous = [{**a, "value": device_state.get(P.setting_key(a["device"], a["action"]))} for a in actions]
-        requests = [make_request(NAME, "passenger_explicit", a["device"], a["action"], a["value"],
+        requests = [make_request(NAME, "comfort_auto", a["device"], a["action"], a["value"],
                                  f"主动服务：{title}（低风险，自动执行）", a.get("hold_s")) for a in actions]
         auto.start(nid, kind, title, actions, previous, [r["request_id"] for r in requests], time.monotonic())
         for req in requests:
@@ -471,88 +472,17 @@ def main():
             trigger.reset()  # 从设备复位完成后开始采集新一轮证据
             emotion_service_status()
 
-    # ---- 智能助手：MQTT 版工具执行器 ----
-    waiting: dict[str, dict] = {}   # request_id -> {"event", "decision"}
-    sensors: dict = {}
-    driver = {"state": {}}
-    current = {"cancel": None}
-
-    @node.on(P.SENSOR_ALL)
-    def on_sensor(topic, payload):
-        sensors[topic.rsplit("/", 1)[-1]] = payload
-
-    @node.on(P.DRIVER_STATE)
-    def on_driver(topic, payload):
-        driver["state"] = payload
-
     @node.on(P.DECISION)
     def on_decision(topic, d):
         if (result := auto.on_decision(d, time.monotonic())) is not None:
             publish_notice(result)
-        w = waiting.get(d.get("request_id"))
-        if w:
-            w["decision"] = d
-            w["event"].set()
 
-    class MqttExecutor:
-        def __init__(self, text):
-            self.text = text
-
-        def get_state(self):
-            with node.lock:
-                return {
-                    "device": dict(device_state),
-                    "sensors": {k: {kk: vv for kk, vv in v.items() if kk != "ts"} for k, v in sensors.items()
-                                if k in ("cabin_temp", "co2", "humidity", "ambient_light", "seat_occupancy")},
-                    "driver": {k: driver["state"].get(k) for k in ("level", "fatigue_label", "score")},
-                    "passenger_emotion": last_emotion["label"],
-                }
-
-        def request(self, device, action, value):
-            hold_s = agent_react_hold(device, action)
-            req = make_request("assistant", "passenger_explicit", device, action, value,
-                               f"智能助手：「{self.text}」", hold_s)
-            w = {"event": threading.Event(), "decision": None}
-            waiting[req["request_id"]] = w
-            node.publish(P.CMD_REQUEST.format(device=device), req)
-            ok = w["event"].wait(2.0)   # 等仲裁器的裁决，最多 2 秒
-            waiting.pop(req["request_id"], None)
-            if not ok:
-                return {"outcome": "timeout", "note": "2 秒内没有收到仲裁结果"}
-            d = w["decision"]
-            return {k: d.get(k) for k in ("outcome", "value", "note", "blocked_by", "hold_s")}
-
-        def recommend(self, actions, reason):
-            with node.lock:
-                rid = recommend("cloud", reason or f"「{self.text}」", actions, source="assistant")
-            return {"outcome": "recommended", "recommendation_id": rid, "note": "已发推荐卡片，等待乘客确认"}
-
-    def run_assistant(text, seat, emotion=None):
-        cancel = threading.Event()
-        if current["cancel"]:
-            current["cancel"].set()  # 新的提问会取消正在进行的对话
-        current["cancel"] = cancel
-        result = agent_react.run(text, MqttExecutor(text), seat=seat, cancel=cancel,
-                                 on_trace=lambda ev: node.publish(P.AGENT_TRACE, ev))
-        node.publish(P.PASSENGER_STATE, {
-            "text": text, "intent": "assistant", "actions": [], "needs_cloud": False,
-            "parser": result["source"], "reply": result["reply"], "rounds": result["rounds"],
-            "emotion": emotion,
-        })
-
-    def start_assistant(text, seat, emotion=None):
-        # 多轮调用可能要好几秒，放到后台线程，避免阻塞 MQTT 回调
-        threading.Thread(target=run_assistant, args=(text, seat, emotion), daemon=True).start()
-
-    @node.on(P.AGENT_ASK)
-    def on_ask(topic, payload):
-        if payload.get("text", "").strip():
-            start_assistant(payload["text"].strip(), payload.get("seat", "front_passenger"), last_emotion["label"])
-
-    @node.on(P.AGENT_CANCEL)
-    def on_cancel(topic, payload):
-        if current["cancel"]:
-            current["cancel"].set()
+    @node.on(P.ASSIST_RECOMMEND)
+    def on_assistant_card(topic, msg):
+        rid = msg.get("recommendation_id")
+        actions = cloud_llm.sanitize_actions(msg.get("actions"))
+        if rid and rid not in pending and actions:
+            recommend("cloud", msg["title"], actions, source="assistant", rid=rid)
 
     @node.on(P.UTTERANCE)
     def on_utterance(topic, payload):
@@ -565,6 +495,7 @@ def main():
             "intent": result["intent"],
             "actions": [{"device": d, "action": a, "value": v} for d, a, v in result["actions"]],
             "needs_cloud": result["needs_cloud"],
+            "resting": bool(re.search(r"想休息|想睡|睡一会|休息一会", text)),
             "parser": "local_rules",
             "reply": result["reply"],
             "emotion": emotion,
@@ -572,10 +503,16 @@ def main():
             "simulated": payload.get("simulated", False),
         })
         for device, action, value in result["actions"]:
-            node.publish(P.CMD_REQUEST.format(device=device), make_request(
-                NAME, "passenger_explicit", device, action, value, f"乘客：「{text}」", result["hold_s"]))
+            req = make_request(NAME, "passenger_explicit", device, action, value,
+                               f"乘客：「{text}」", result["hold_s"])
+            # 体感表达允许小幅让步，手动数值、开关和已确认推荐保持精确。
+            if action == "brightness" and re.search(r"太亮|刺眼|太暗", text):
+                req["acceptable"] = [10, 40] if value == 10 else [50, 90]
+                req["concession"] = [10, 70] if value == 10 else [40, 90]
+            node.publish(P.CMD_REQUEST.format(device=device), req)
         if result["needs_cloud"]:
-            start_assistant(text, payload.get("seat", "front_passenger"), emotion)
+            node.publish(P.AGENT_ASK, {"text": text, "seat": payload.get("seat", "front_passenger"),
+                                       "emotion": emotion}, qos=1)
 
     def process_emotion(seat):
         """表情 / 语音融合后的标签送入触发器；表情和语音任一路来新结果时都会调用。"""

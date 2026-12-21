@@ -12,7 +12,10 @@ CMD_REQUEST = "cabin/cmd/request/{device}"  # 智能体 -> 仲裁器：操作请
 CMD_REQUEST_ALL = "cabin/cmd/request/+"
 CMD_EXEC = "cabin/cmd/exec/{device}"      # 仲裁器 -> 执行器 / HMI：最终执行
 CMD_EXEC_ALL = "cabin/cmd/exec/+"
+EXEC_ACK = "cabin/actuator/ack"          # 执行器回报 decision_id、设备、动作、实际值及 ok
+EXEC_STATE = "cabin/actuator/state"      # 执行器定期回读，重启或丢失回执后校准状态
 DEVICE_STATE = "cabin/device/state"       # 仲裁器发布的设备当前状态（retained）
+JOINT_PLAN = "cabin/coordination/plan"   # 每批候选动作、来源、权重与协商结果
 DECISION = "cabin/decision"               # 仲裁器每次裁决的记录
 AGENT_STATUS = "cabin/agent/status/{name}"  # 智能体在线状态（retained + 遗嘱消息）
 AGENT_STATUS_ALL = "cabin/agent/status/+"
@@ -23,7 +26,7 @@ PASSENGER_EMOTION = "cabin/state/passenger_emotion"  # 边缘推理服务发布�
 PASSENGER_SPEECH_EMOTION = "cabin/state/passenger_speech_emotion"  # RAVDESS 语音情绪（含 calm）
 DRIVER_BEHAVIOR = "cabin/state/driver_behavior"  # 边缘推理服务：驾驶行为图像分类（Revitsone MobileViT）
 PREFERENCE = "cabin/state/preference"     # 记录器发布的乘客偏好（retained）
-AGENT_ASK = "cabin/agent/ask"             # HMI 智能助手页 -> 乘客需求智能体：提问 {text, seat}
+AGENT_ASK = "cabin/agent/ask"             # HMI 或乘客需求 -> 独立智能助手：提问 {text, seat}
 AGENT_TRACE = "cabin/agent/trace"         # 智能助手每一轮的工具调用、观察结果和最终回复
 AGENT_CANCEL = "cabin/agent/cancel"       # HMI -> 取消正在进行的对话
 HMI_RECOMMEND = "cabin/hmi/recommend"     # 需乘客确认的推荐卡片
@@ -128,3 +131,14 @@ def fatigue_grade(level: str, score: float | None = 0.0, eyes_closed_s: float = 
     if score >= 0.2 or yawns >= 1:
         return 1
     return 0
+
+# 实时协商。最终控制权只在仲裁器，协商消息不作为设备指令。
+ASSIST_RECOMMEND = "cabin/agent/recommend"
+NEG_START = "cabin/negotiation/propose"
+NEG_CFP = "cabin/negotiation/cfp"
+NEG_COUNTER = "cabin/negotiation/counter"
+NEG_CANDIDATE = "cabin/negotiation/candidate"
+NEG_VOTE = "cabin/negotiation/vote"
+NEG_RESULT = "cabin/negotiation/result"
+NEG_CANCEL = "cabin/negotiation/cancel"
+NEG_TRACE = "cabin/negotiation/trace"

@@ -342,10 +342,44 @@ def _make_landmarker(model_path: Path):
     return vision.FaceLandmarker.create_from_options(opts)
 
 
+def register_driver(node):
+    """摄像头、网页与仿真模式共享同一套疲劳干预提案。"""
+    from ..negotiation import participate
+    from .environment import EnvironmentPolicy, proposals
+
+    participate(node, NAME)
+    policy = EnvironmentPolicy(float(os.environ.get("TARGET_TEMP", 24.0)))
+    last_sent = 0.
+
+    @node.on(P.PREFERENCE)
+    def preference(topic, msg):
+        policy.target = msg.get("preferences", {}).get("target_temp", policy.target)
+
+    @node.on(P.SIM_RESET)
+    def reset(topic, msg):
+        policy.driver_level = "normal"
+
+    @node.on(P.DRIVER_STATE)
+    def monitor(topic, msg):
+        nonlocal last_sent
+        level = msg.get("level", "normal")
+        changed = policy.driver_level != level
+        policy.driver_level = level
+        if level not in P.FATIGUE_LEVELS or (not changed and time.monotonic() - last_sent < 15):
+            return
+        last_sent = time.monotonic()
+        for group in proposals(policy).values():
+            for req in group:
+                if req["priority"] == "driver_state":
+                    req["source"] = NAME
+                    node.publish(P.CMD_REQUEST.format(device=req["device"]), req, qos=1)
+
+
 def main():
     from ..bus import AgentNode, setup_logging
 
     ap = argparse.ArgumentParser(description="驾驶员状态监测（MediaPipe Face Landmarker）")
+    ap.add_argument("--state-only", action="store_true", help="订阅仿真或网页驾驶状态，不打开摄像头")
     ap.add_argument("--source", default=os.environ.get("DMS_SOURCE", "0"), help="摄像头编号或视频文件路径")
     ap.add_argument("--model", default=str(DEFAULT_MODEL))
     ap.add_argument("--preview", action="store_true", help="弹出窗口显示检测结果（按 q 退出）")
@@ -357,6 +391,11 @@ def main():
     ap.add_argument("--publish-hz", type=float, default=4.0)
     args = ap.parse_args()
     setup_logging()
+    if args.state_only:
+        node = AgentNode(NAME)
+        register_driver(node)
+        node.run()
+        return
 
     import cv2
     import mediapipe as mp
@@ -368,6 +407,8 @@ def main():
     node = None
     if not args.no_mqtt:
         node = AgentNode(NAME)
+
+        register_driver(node)
 
         @node.on(P.SENSOR.format(name="steering_grip"))
         def on_grip(topic, payload):

@@ -3,7 +3,7 @@
 规则（阈值规则 + SQLite 中学到的乘客偏好温度）：
 - 双温区：主驾 / 副驾温区各自有目标温度和滞回状态，风量两区共用
 - 目标温度：每 30 秒读取 preference 表的 target_temp（主驾）/ target_temp_passenger（副驾），没有时用 24℃
-- 驾驶员疲劳：设定温度 = 目标 - 2℃，风量 5，灯光 80（driver_state 优先级）
+- 供驾驶员监测进程复用的疲劳策略：设定温度 = 目标 - 2℃，风量 5，灯光 80（driver_state 优先级）
 - 温度调节带滞回：车内温度偏离目标超过 ±1.0℃ 进入"调节"状态，设定温度向反方向多给一些（最多 3℃）以加快调节；
   调节期间保持这个设定（只在偏离进一步加大时加码），直到回到目标 ±0.3℃ 以内才回到"舒适"状态，恢复目标温度和常规风量
 - CO2 > 1000 ppm：切外循环并加大风量；< 700 ppm 时恢复内循环
@@ -14,6 +14,7 @@
 import os
 import time
 
+from ..negotiation import participate
 from .. import preference
 from .. import protocol as P
 from ..arbiter import make_request
@@ -66,7 +67,7 @@ class EnvironmentPolicy:
     def target(self, value: float):
         self.zones["set_temp"].target = value
 
-    def desired(self) -> list[tuple]:
+    def desired(self, *, all_goals=False) -> list[tuple]:
         """返回 [(device, action, value, priority, reason)]，同一设置项按 疲劳 > 空气质量 > 温度/灯光 取第一条。"""
         cabin = self.sensors.get("cabin_temp", {})
         temp = cabin.get("value")
@@ -114,6 +115,8 @@ class EnvironmentPolicy:
         comfort.append(("cabin_light", "brightness", light, "comfort_auto",
                         "环境较暗，开启氛围灯" if light == 30 else "环境光正常"))
 
+        if all_goals:
+            return fatigue + air + comfort
         seen, result = set(), []
         for item in fatigue + air + comfort:
             key = (item[0], item[1])
@@ -123,9 +126,34 @@ class EnvironmentPolicy:
         return result
 
 
+def proposals(policy, joint=True):
+    """按设置项保留并列目标，首项也是回退时使用的原策略。"""
+    groups = {}
+    for device, action, value, priority, reason in policy.desired(all_goals=joint):
+        key = P.setting_key(device, action)
+        req = make_request(NAME, priority, device, action, value, reason)
+        if priority == "driver_state":
+            ranges = {"brightness": [60, 90], "fan": [4, 6], "set_temp": [value - 1, value + 1]}
+            req["acceptable"] = ranges[action]
+        elif action == "brightness":
+            req["acceptable"] = [0, 80]
+        elif action == "fan":
+            req["acceptable"] = [4, 7] if reason.startswith("CO2") else [1, 7]
+        elif action in P.TEMP_ZONES:
+            req["acceptable"] = [max(16, value - 2), min(30, value + 2)]
+        groups.setdefault(key, []).append(req)
+    # 同级冲突按最新请求优先。让原有空气质量目标在超时回退时仍优先于常规温控。
+    for group in groups.values():
+        if len(group) > 1:
+            for req in group:
+                req["ts"] = group[0]["ts"]
+    return groups
+
+
 def main():
     setup_logging()
     node = AgentNode(NAME)
+    participate(node, NAME)
     policy = EnvironmentPolicy(float(os.environ.get("TARGET_TEMP", 24.0)))
     device_state: dict = {}
     last_sent: dict = {}  # key -> (value, 发送时间)；被拒绝后 15 秒内不重复请求
@@ -147,18 +175,28 @@ def main():
     def on_device(topic, payload):
         device_state.update(payload.get("state", {}))
 
+    joint = os.environ.get("COCKPIT_ARBITRATION", "joint") != "fixed"
+
     def tick():
         now = time.monotonic()
-        for device, action, value, priority, reason in policy.desired():
-            key = P.setting_key(device, action)
-            if device_state.get(key) == value:
+        for key, group in proposals(policy, True).items():
+            # 在线 P3 提案由独立驾驶员进程发出。离线实验仍可调用完整策略。
+            group = [r for r in group if r["priority"] != "driver_state"]
+            if not group:
                 continue
+            if not joint:
+                group = group[:1]
+            primary = group[0]
+            signature = tuple((r["priority"], r["value"]) for r in group)
             prev = last_sent.get(key)
-            if prev and prev[0] == value and now - prev[1] < 15:
+            if (device_state.get(key) == primary["value"] and len(group) == 1
+                    and policy.driver_level not in P.FATIGUE_LEVELS):
                 continue
-            last_sent[key] = (value, now)
-            node.publish(P.CMD_REQUEST.format(device=device),
-                         make_request(NAME, priority, device, action, value, reason))
+            if prev and prev[0] == signature and now - prev[1] < 15:
+                continue
+            last_sent[key] = (signature, now)
+            for req in reversed(group):
+                node.publish(P.CMD_REQUEST.format(device=req["device"]), req)
 
     db_path = os.environ.get("COCKPIT_DB", DEFAULT_DB)
     default_target = policy.target

@@ -37,7 +37,7 @@ def isolated(events):
             for sock in (a, b):
                 sock.bind(("127.0.0.1", 0))
             port, ws = a.getsockname()[1], b.getsockname()[1]
-        env = dict(os.environ, MQTT_HOST="127.0.0.1", MQTT_PORT=str(port),
+        env = dict(os.environ, LLM_API_KEY="", COCKPIT_ARBITRATION="distributed", MQTT_HOST="127.0.0.1", MQTT_PORT=str(port),
                    MQTT_WS_PORT=str(ws), COCKPIT_DB=str(Path(tmp) / "test.db"))
         def launch(args, directory):
             proc = stack.enter_context(subprocess.Popen(args, cwd=ROOT / directory, env=env,
@@ -54,11 +54,12 @@ def isolated(events):
         stack.callback(client.loop_stop)
         stack.callback(client.disconnect)
         client.subscribe("cabin/#", qos=1)
-        for mod in ("arbiter", "agents.passenger", "agents.environment", "agents.safety", "simulator"):
-            launch([sys.executable, "-m", "cockpit." + mod], "backend")
+        for mod in ("arbiter", "coordinator", "agents.passenger", "agents.assistant", "agents.driver_monitor", "agents.environment", "agents.safety", "simulator"):
+            launch([sys.executable, "-m", "cockpit." + mod] + (["--state-only"] if mod == "agents.driver_monitor" else []), "backend")
         until(lambda: all(messages(P.AGENT_STATUS.format(name=n)) for n in
-                          ("arbiter", "passenger", "environment", "safety", "simulator")))
+                          ("arbiter", "coordinator", "assistant", "driver_monitor", "passenger", "environment", "safety", "simulator")))
         until(lambda: messages(P.SIM_STATUS) and messages(P.SIM_STATUS)[-1]["t"] >= 2.5)
+        client.test_ws_port = ws
         yield client
 
 

@@ -1,0 +1,110 @@
+"""独立的协商进程。仲裁器持有原始请求与总时限，本进程只返回各方同意的候选值。"""
+from . import protocol as P
+from .bus import AgentNode, now_ms, setup_logging
+from .coordination import WEIGHTS, negotiate, number
+from .negotiation import participant, trace, within
+
+ROUND_MS = 150
+
+
+def register_handlers(node):
+    active = {}
+
+    def end(s, reason, approved=False):
+        sid = s["negotiation_id"]
+        active.pop(sid, None)
+        node.publish(P.NEG_RESULT, dict(negotiation_id=sid, approved=approved,
+                                        value=s.get("value"), reason=reason), qos=1)
+        trace(node, s, "coordinator", "INFORM", s["round"], reason)
+
+    def expired(s):
+        if now_ms() >= min(s["expires_ms"], s["due"]):
+            end(s, "协商超时")
+            return True
+        return False
+
+    def tick():
+        for s in list(active.values()):
+            expired(s)
+
+    @node.on(P.NEG_START)
+    def start(topic, msg):
+        sid = msg["negotiation_id"]
+        if sid in active or not now_ms() < msg["expires_ms"] <= now_ms() + 500:
+            return
+        members = {participant(r) for r in msg["requests"]}
+        s = dict(msg, members=members, counters={}, voters=set(), round=2, due=now_ms()+ROUND_MS)
+        active[sid] = s
+        trace(node, s, "coordinator", "CFP", 2, "征集各方可接受范围")
+        node.publish(P.NEG_CFP, dict(msg, round=2), qos=1)
+
+    @node.on(P.NEG_COUNTER)
+    def counter(topic, msg):
+        s = active.get(msg.get("negotiation_id"))
+        who = msg.get("sender")
+        if not s or s["round"] != 2 or msg.get("round") != 2 or expired(s):
+            return
+        if who not in s["members"] or who in s["counters"]:
+            return
+        bounds = msg.get("bounds", {})
+        for r in s["requests"]:
+            if participant(r) != who:
+                continue
+            pair = bounds.get(r["request_id"])
+            if (not isinstance(pair, list) or len(pair) != 2 or not all(within(r, x) for x in pair)
+                    or pair[0] > pair[1]):
+                return end(s, "反提案超出授权范围")
+        s["counters"][who] = bounds
+        trace(node, s, who, "COUNTER_PROPOSE", 2, msg.get("reason", ""), bounds=bounds)
+        if s["counters"].keys() != s["members"]:
+            return
+        group = s["requests"]
+        value, _ = negotiate(group, WEIGHTS[s["scene"]], s["preference"], s["current"])
+        limits = [s["counters"][participant(r)][r["request_id"]] for r in group]
+        lo, hi = max(a for a, _ in limits), min(b for _, b in limits)
+        if lo > hi:
+            return end(s, "各方没有共同范围")
+        if number(value):
+            value = max(lo, min(hi, value))
+        if not all(within(r, value) for r in group):
+            return end(s, "候选值不符合原提案")
+        s.update(round=3, value=value, due=now_ms()+ROUND_MS)
+        trace(node, s, "coordinator", "CANDIDATE", 3, "请求确认候选值", value=value)
+        node.publish(P.NEG_CANDIDATE, dict(negotiation_id=s["negotiation_id"], round=3, value=value), qos=1)
+
+    @node.on(P.NEG_VOTE)
+    def vote(topic, msg):
+        s = active.get(msg.get("negotiation_id"))
+        who = msg.get("sender")
+        if not s or s["round"] != 3 or msg.get("round") != 3 or expired(s):
+            return
+        if who not in s["members"] or who in s["voters"] or msg.get("value") != s["value"]:
+            return
+        yes = msg.get("accept") is True
+        trace(node, s, who, "ACCEPT" if yes else "REJECT", 3, "同意" if yes else "当前约束已变化")
+        if not yes:
+            return end(s, "参与方拒绝候选值")
+        s["voters"].add(who)
+        if s["voters"] == s["members"]:
+            end(s, "全部参与方确认", True)
+
+    @node.on(P.NEG_CANCEL)
+    def cancel(topic, msg):
+        active.pop(msg.get("negotiation_id"), None)
+
+    @node.on(P.SIM_RESET)
+    def reset(topic, msg):
+        active.clear()
+
+    node.every(.05, tick)
+
+
+def main():
+    setup_logging()
+    node = AgentNode("coordinator")
+    register_handlers(node)
+    node.run()
+
+
+if __name__ == "__main__":
+    main()

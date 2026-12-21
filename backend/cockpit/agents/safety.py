@@ -4,10 +4,11 @@
 """
 
 import math
+import time
 
 from .. import protocol as P
 from ..arbiter import make_request
-from ..bus import AgentNode, setup_logging
+from ..bus import AgentNode, now_ms, setup_logging
 
 NAME = "safety"
 WARN_TTC = 4.0      # 秒
@@ -15,9 +16,18 @@ CRITICAL_TTC = 2.5  # 秒
 INATTENTIVE_FACTOR = 1.4
 
 
-def ttc(distance_m: float, closing_speed_mps: float) -> float:
+RADAR_TIMEOUT_MS = 1000
+
+
+def finite(x):
+    return type(x) in (float, int) and -math.inf < x < math.inf
+
+
+def ttc(distance_m: float, closing_speed_mps: float) -> float | None:
     """接近速度 <= 0（不在靠近）时 TTC 为无穷大。"""
-    if closing_speed_mps <= 0.1 or distance_m <= 0:
+    if not finite(distance_m) or distance_m <= 0 or not finite(closing_speed_mps):
+        return None
+    if closing_speed_mps <= 0.1:
         return math.inf
     return distance_m / closing_speed_mps
 
@@ -27,7 +37,9 @@ def thresholds(driver_level: str) -> tuple[float, float]:
     return WARN_TTC * f, CRITICAL_TTC * f
 
 
-def risk_level(t: float, driver_level: str) -> str:
+def risk_level(t: float | None, driver_level: str) -> str:
+    if t is None:
+        return "fault"
     warn, crit = thresholds(driver_level)
     if t <= crit:
         return "critical"
@@ -36,40 +48,85 @@ def risk_level(t: float, driver_level: str) -> str:
     return "none"
 
 
-def main():
-    setup_logging()
-    node = AgentNode(NAME)
-    st = {"driver_level": "normal", "level": "none", "pretension": False}
+def register_handlers(node):
+    driver = "normal"
+    level = "none"
+    last_frame = time.monotonic()
+    last_ts = None
+    want = None
+    actual = None
+    last_request = -math.inf
 
     @node.on(P.DRIVER_STATE)
     def on_driver(topic, payload):
-        st["driver_level"] = payload.get("level", "normal")
+        nonlocal driver
+        driver = payload.get("level", "normal")
+
+    @node.on(P.DEVICE_STATE)
+    def on_state(topic, payload):
+        nonlocal actual
+        key = "seatbelt.pretension"
+        actual = None if key in payload.get("uncertain", []) else payload["state"].get(key)
+
+    def sync_belt(force=False):
+        nonlocal last_request
+        if want is None or (level == "fault" and not want):
+            return
+        if (not force and (actual is want or time.monotonic() - last_request < 1.2)):
+            return
+        last_request = time.monotonic()
+        reason = "前方碰撞风险，预紧安全带" if want else "有效雷达数据确认已退出危险级别，释放预紧"
+        node.publish(P.CMD_REQUEST.format(device="seatbelt"), make_request(
+            NAME, "safety", "seatbelt", "pretension", want, reason), qos=1)
+
+    def update(radar, t):
+        nonlocal level, want
+        previous = level
+        level = risk_level(t, driver)
+        warn, crit = thresholds(driver)
+        if level != "fault":
+            target = level == "critical"
+            changed = target != want
+            want = target
+            if changed and (target or previous in ("critical", "fault") or actual is True):
+                sync_belt(True)
+        if level != "none" or previous != "none":
+            message = {"critical": "前方碰撞风险！请立即制动", "warning": "注意前车距离",
+                       "fault": "前向雷达异常，无法判断碰撞风险",
+                       "none": "雷达恢复正常" if previous == "fault" else "风险解除"}[level]
+            node.publish(P.SAFETY_ALERT, {
+                "level": level, "message": message, "last_critical": want is True,
+                "ttc_s": round(t, 2) if finite(t) else None,
+                "distance_m": radar.get("distance_m") if t is not None else None,
+                "closing_speed_mps": radar.get("closing_speed_mps") if t is not None else None,
+                "warn_ttc_s": round(warn, 2), "critical_ttc_s": round(crit, 2),
+                "driver_level": driver,
+            })
 
     @node.on(P.SENSOR.format(name="front_radar"))
     def on_radar(topic, radar):
-        t = ttc(radar.get("distance_m", math.inf), radar.get("closing_speed_mps", 0.0))
-        level = risk_level(t, st["driver_level"])
-        warn, crit = thresholds(st["driver_level"])
-        if level != "none" or st["level"] != "none":
-            node.publish(P.SAFETY_ALERT, {
-                "level": level,
-                "ttc_s": None if math.isinf(t) else round(t, 2),
-                "distance_m": radar.get("distance_m"),
-                "closing_speed_mps": radar.get("closing_speed_mps"),
-                "warn_ttc_s": round(warn, 2),
-                "critical_ttc_s": round(crit, 2),
-                "driver_level": st["driver_level"],
-                "message": {"critical": "前方碰撞风险！请立即制动", "warning": "注意前车距离", "none": "风险解除"}[level],
-            })
-        st["level"] = level
+        nonlocal last_frame, last_ts
+        ts = radar.get("ts") if isinstance(radar, dict) else None
+        if not finite(ts) or abs(now_ms() - ts) >= RADAR_TIMEOUT_MS:
+            return update({}, None)
+        if last_ts is not None and ts <= last_ts:
+            return
+        last_ts = ts
+        last_frame = time.monotonic()
+        update(radar, ttc(radar.get("distance_m"), radar.get("closing_speed_mps")))
 
-        want = level == "critical"
-        if want != st["pretension"]:
-            st["pretension"] = want
-            node.publish(P.CMD_REQUEST.format(device="seatbelt"), make_request(
-                NAME, "safety", "seatbelt", "pretension", want,
-                f"TTC {t:.2f}s，已到告警阈值 {crit:.1f}s，预紧安全带" if want else "风险解除，释放安全带预紧"))
+    def check():
+        if time.monotonic() - last_frame >= RADAR_TIMEOUT_MS / 1000:
+            update({}, None)
+        sync_belt()
 
+    node.every(0.2, check)
+
+
+def main():
+    setup_logging()
+    node = AgentNode(NAME)
+    register_handlers(node)
     node.run()
 
 

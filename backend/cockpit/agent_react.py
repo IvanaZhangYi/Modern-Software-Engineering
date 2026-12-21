@@ -14,7 +14,7 @@ request_action，否则返回 needs_confirmation，让模型改用 recommend。�
 - OpenAICompatLLM：cloud_llm.config() 的 OpenAI 兼容接口（DeepSeek / 通义千问等），tool calling
 - LocalRuleLLM：没有 key 或云端出错时的本地规则，模拟同样的多轮工具调用链路，便于演示
 
-每一步都通过 on_trace 回调发布（passenger 智能体转发到 cabin/agent/trace），只包含工具名、参数、观察结果
+每一步都通过 on_trace 回调发布（assistant 智能体转发到 cabin/agent/trace），只包含工具名、参数、观察结果
 和最终回复，不包含模型的隐藏推理。
 """
 
@@ -37,7 +37,7 @@ TOOLS = [
     }},
     {"type": "function", "function": {
         "name": "request_action",
-        "description": "请求执行一个设备操作。请求会交给仲裁器按优先级裁决，返回 executed / unchanged / rejected 及原因。"
+        "description": "请求执行一个设备操作。请求会交给仲裁器按优先级裁决，返回 executed / merged / unchanged / rejected / failed / timeout 及原因。"
                        "温度、音乐等涉及乘客偏好的设置，只有乘客明确要求时才能直接执行，否则请用 recommend。",
         "parameters": {"type": "object", "properties": {
             "device": {"type": "string", "enum": sorted(P.DEVICES)},
@@ -215,10 +215,12 @@ def summarize(results: list[tuple[str, dict, dict]]) -> str:
         if name == "request_action":
             value = obs.get("value") if obs.get("value") is not None else args.get("value")  # 被拒绝时裁决里没有值
             a = [{"device": args.get("device"), "action": args.get("action"), "value": value}]
-            if obs.get("outcome") == "executed":
+            if obs.get("outcome") in ("executed", "merged"):
                 done.append(describe(a))
             elif obs.get("outcome") == "unchanged":
                 kept.append(describe(a, verb=False))
+            elif obs.get("outcome") in ("failed", "timeout"):
+                blocked.append(f"{describe(a)}（{obs.get('note') or '未确认执行'}）")
             elif obs.get("outcome") == "rejected":
                 who = (obs.get("blocked_by") or {}).get("priority")
                 blocked.append(f"{describe(a)}（{P_LABEL.get(who, '仲裁器')}优先，暂不能调整）")

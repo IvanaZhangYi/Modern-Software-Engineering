@@ -1,4 +1,5 @@
 export const AGENT_LABEL = {
+  coordinator: '协商中心',
   arbiter: '仲裁器',
   environment: '环境调节',
   safety: '安全预警',
@@ -14,6 +15,7 @@ export const AGENT_LABEL = {
 export const FATIGUE_GRADE = ['正常', '轻度疲劳', '中度疲劳', '重度疲劳']
 
 export const SCENARIO_LABEL = {
+  negotiation: '联合协商',
   baseline: '常态',
   fatigue: '疲劳驾驶',
   cold_conflict: '冲突仲裁',

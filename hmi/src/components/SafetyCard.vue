@@ -2,15 +2,20 @@
 import { computed } from 'vue'
 import { cabin } from '../cabin'
 
-const radar = computed(() => cabin.sensors.front_radar || {})
+const radar = computed(() => {
+  const r = cabin.sensors.front_radar
+  return cabin.alert.level !== 'fault' && Number.isFinite(r?.distance_m) && r.distance_m > 0
+    && Number.isFinite(r.closing_speed_mps) ? r : {}
+})
 const level = computed(() => cabin.alert.level || 'none')
 const ttcText = computed(() => {
   const d = radar.value.distance_m, v = radar.value.closing_speed_mps
-  if (d == null || !(v > 0.1)) return '∞'
+  if (d == null) return '—'
+  if (!(v > 0.1)) return '∞'
   return (d / v).toFixed(1) + ' s'
 })
-const label = { none: '安全', warning: '注意前车', critical: '碰撞风险' }
-const tone = { none: 'ok', warning: 'warn', critical: 'danger' }
+const label = { fault: '雷达异常', none: '安全', warning: '注意前车', critical: '碰撞风险' }
+const tone = { fault: 'warn', none: 'ok', warning: 'warn', critical: 'danger' }
 </script>
 
 <template>
@@ -30,7 +35,7 @@ const tone = { none: 'ok', warning: 'warn', critical: 'danger' }
       </span>
       <span class="muted">安全带</span>
       <span :class="{ danger: cabin.device['seatbelt.pretension'] }">
-        {{ cabin.device['seatbelt.pretension'] ? '已预紧' : '正常' }}
+        {{ cabin.uncertain.includes('seatbelt.pretension') ? '待核实' : cabin.device['seatbelt.pretension'] ? '已预紧' : '正常' }}
       </span>
     </div>
   </div>

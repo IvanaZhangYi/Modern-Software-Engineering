@@ -7,10 +7,10 @@ def test_ema_and_feedback():
     rec = {"kind": "cloud", "actions": [{"device": "hvac", "action": "set_temp", "value": 26},
                                         {"device": "media", "action": "playlist", "value": "light"}]}
     ch = preference.from_feedback(prefs, rec, True)
-    assert ch == {"accept.cloud": 1, "target_temp": 26.0, "playlist": "light"}
+    assert ch == {"accept.cloud": 1, "playlist": "light"}
     prefs.update(ch)
     ch = preference.from_feedback(prefs, {**rec, "actions": [{"device": "hvac", "action": "set_temp", "value": 22}]}, True)
-    assert ch["target_temp"] == 24.8 and ch["accept.cloud"] == 2   # 26 * 0.7 + 22 * 0.3
+    assert ch == {"accept.cloud": 2}
     assert preference.from_feedback(prefs, rec, False) == {"reject.cloud": 1}
 
 

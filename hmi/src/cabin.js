@@ -14,11 +14,13 @@ export const cabin = reactive({
   connected: false,
   agents: {},          // name -> online
   sensors: {},         // name -> payload
+  uncertain: [],
   device: {},          // 'hvac.set_temp' -> value
   holds: {},
   driver: { level: 'normal' },
   passenger: null,
   alert: { level: 'none' },
+  negotiations: [],
   decisions: [],       // 最新在前
   sim: { scenario: '', narration: '', scenarios: [] },
   emotion: null,       // 最近一次表情识别结果
@@ -56,7 +58,7 @@ function route(topic, msg) {
   const [, kind, sub, name] = topic.split('/')
   if (kind === 'sensor') cabin.sensors[sub] = msg
   else if (kind === 'agent' && sub === 'status') cabin.agents[name] = msg.online
-  else if (topic === 'cabin/device/state') { cabin.device = msg.state; cabin.holds = msg.holds || {} }
+  else if (topic === 'cabin/device/state') { cabin.device = msg.state; cabin.uncertain = msg.uncertain || []; cabin.holds = msg.holds || {} }
   else if (topic === 'cabin/state/driver') {
     if (cabin.driverCameraActive && msg.simulated) return
     if (msg.ts && cabin.driver.ts && msg.ts < cabin.driver.ts) return
@@ -76,13 +78,18 @@ function route(topic, msg) {
   else if (topic === 'cabin/state/passenger') cabin.passenger = msg
   else if (topic === 'cabin/alert/safety') {
     if (msg.level !== cabin.alert.level) {
-      pushAlert('safety', msg.level === 'critical' ? 'danger' : msg.level === 'warning' ? 'warn' : 'info',
+      pushAlert('safety', msg.level === 'critical' ? 'danger' : ['warning', 'fault'].includes(msg.level) ? 'warn' : 'info',
         `前向安全：${msg.message}${msg.ttc_s ? `（TTC ${msg.ttc_s} s）` : ''}`)
     }
     cabin.alert = msg
   }
   else if (topic === 'cabin/agent/trace') onTrace(msg)
+  else if (topic === 'cabin/negotiation/trace') {
+    cabin.negotiations.unshift(msg)
+    if (cabin.negotiations.length > 300) cabin.negotiations.pop()
+  }
   else if (topic === 'cabin/decision') {
+    if (cabin.decisions.some(d => d.decision_id === msg.decision_id)) return
     cabin.decisions.unshift(msg)
     if (cabin.decisions.length > MAX_DECISIONS) cabin.decisions.length = MAX_DECISIONS
   } else if (topic === 'cabin/sim/status') cabin.sim = msg

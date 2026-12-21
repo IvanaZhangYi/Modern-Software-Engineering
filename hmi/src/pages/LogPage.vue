@@ -8,7 +8,7 @@ const prefs = computed(() => Object.entries(cabin.preferences))
 const PREF_LABEL = { target_temp: '主驾偏好温度', target_temp_passenger: '副驾偏好温度', playlist: '偏好音乐' }
 const prefLabel = (k) => PREF_LABEL[k] || k.replace('accept.', '接受推荐·').replace('reject.', '拒绝推荐·')
 const stats = computed(() => {
-  const s = { executed: 0, rejected: 0, unchanged: 0 }
+  const s = { merged: 0, executed: 0, failed: 0, timeout: 0, rejected: 0, unchanged: 0 }
   for (const d of cabin.decisions) s[d.outcome] = (s[d.outcome] || 0) + 1
   return s
 })
@@ -27,7 +27,9 @@ const bySource = computed(() => {
         <h2>最近 {{ cabin.decisions.length }} 次裁决</h2>
         <div class="stats">
           <div><b class="ok num">{{ stats.executed }}</b><span class="muted small">执行</span></div>
+          <div><b class="num">{{ stats.merged }}</b><span class="muted small">合并</span></div>
           <div><b class="danger num">{{ stats.rejected }}</b><span class="muted small">拒绝</span></div>
+          <div><b class="danger num">{{ stats.failed + stats.timeout }}</b><span class="muted small">未确认</span></div>
           <div><b class="num">{{ stats.unchanged }}</b><span class="muted small">无变化</span></div>
         </div>
         <ul class="src">
@@ -49,7 +51,7 @@ const bySource = computed(() => {
 .logs { height: 100%; display: grid; grid-template-columns: 1.6fr 1fr; gap: 12px; min-height: 0; }
 .log { min-height: 0; }
 .side { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
-.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+.stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; text-align: center; }
 .stats div { background: var(--panel-2); border-radius: 12px; padding: 8px; display: flex; flex-direction: column; }
 .stats b { font-size: 24px; }
 .src { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }

@@ -91,7 +91,7 @@ def main():
                      (payload.get("ts"), topic.rsplit("/", 1)[-1], _j(payload)))
         pending["n"] += 1
 
-    for t in (P.DRIVER_STATE, P.PASSENGER_STATE, P.SAFETY_ALERT, P.UTTERANCE, P.SIM_STATUS,
+    for t in (P.NEG_TRACE, P.JOINT_PLAN, P.DRIVER_STATE, P.PASSENGER_STATE, P.SAFETY_ALERT, P.UTTERANCE, P.SIM_STATUS,
               P.PASSENGER_EMOTION, P.HMI_RECOMMEND, P.HMI_NOTICE, P.AGENT_ASK, P.AGENT_TRACE):
         @node.on(t)
         def on_event(topic, payload):
@@ -124,17 +124,19 @@ def main():
             conn.execute("INSERT INTO event_log(ts, topic, payload) VALUES (?,?,?)", (fb.get("ts"), topic, _j(fb)))
             conn.commit()
             return
-        rec = recommendations.get(rid, {})
+        rec = recommendations.pop(rid, {})
+        if conn.execute("SELECT 1 FROM user_feedback WHERE recommendation_id=?", (rid,)).fetchone():
+            return
         accepted = bool(fb.get("accepted"))
         conn.execute("INSERT INTO user_feedback(ts, recommendation_id, accepted, payload) VALUES (?,?,?,?)",
                      (fb.get("ts"), rid, int(accepted), _j({"recommendation": rec, "feedback": fb})))
-        conn.commit()
         update_prefs(preference.from_feedback(prefs, rec, accepted))
+        conn.commit()
 
     @node.on(P.DECISION)
     def on_decision(topic, d):
-        conn.execute(
-            "INSERT OR REPLACE INTO decision_log(decision_id, ts, request_ts, request_id, source, priority, device, "
+        result = conn.execute(
+            "INSERT OR IGNORE INTO decision_log(decision_id, ts, request_ts, request_id, source, priority, device, "
             "action, requested_value, value, outcome, reason, note, blocked_by, overrides, hold_s) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (d["decision_id"], d["ts"], d.get("request_ts"), d.get("request_id"), d.get("source"),
@@ -142,8 +144,9 @@ def main():
              _j(d.get("value")), d["outcome"], d.get("reason"), d.get("note"),
              _j(d.get("blocked_by")), _j(d.get("overrides")), d.get("hold_s")),
         )
-        conn.commit()  # 决策日志立即落盘
-        update_prefs(preference.from_decision(prefs, d))
+        if result.rowcount:
+            update_prefs(preference.from_decision(prefs, d))
+        conn.commit()
 
     def flush():
         if pending["n"]:

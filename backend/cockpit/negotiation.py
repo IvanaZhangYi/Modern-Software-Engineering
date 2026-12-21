@@ -1,0 +1,106 @@
+"""三轮协议：提案、参与方反提案、候选值确认。只交换数据，不传递设备执行权限。"""
+from . import protocol as P
+from .bus import now_ms
+from .coordination import interval, number
+
+
+def within(req, value, field="concession"):
+    spec = P.DEVICES[req["device"]][req["action"]]
+    if not isinstance(spec, tuple):
+        return type(value) is type(req["value"]) and value == req["value"]
+    lo, hi = interval(req, spec, field)
+    return number(value) and lo <= value <= hi and (not isinstance(spec[0], int) or type(value) is int)
+
+
+def trace(node, session, sender, kind, step, detail, **extra):
+    node.publish(P.NEG_TRACE, dict(negotiation_id=session["negotiation_id"],
+                                  plan_id=session["plan_id"], setting=session["setting"],
+                                  sender=sender, type=kind, round=step, detail=detail, **extra))
+
+
+def participant(req):
+    # 中控屏直接指定数值，由乘客进程代为核验，原始请求仍归属于 hmi。
+    return "passenger" if req["source"] == "hmi" else req["source"]
+
+
+def participate(node, name):
+    """每个进程只为自己的请求回复。下一轮根据最新传感器与设备状态再次核验。"""
+    state = {}
+    offers = {}
+
+    @node.on(P.DEVICE_STATE)
+    def devices(topic, msg):
+        state["fan"] = (None if "hvac.fan" in msg.get("uncertain", [])
+                        else msg.get("state", {}).get("hvac.fan"))
+
+    @node.on(P.SENSOR.format(name="co2"))
+    def air(topic, msg):
+        state["co2"] = msg.get("value")
+
+    @node.on(P.DRIVER_STATE)
+    def driver(topic, msg):
+        state["level"] = msg.get("level")
+
+    @node.on(P.SIM_RESET)
+    def reset(topic, msg):
+        offers.clear()
+        state.clear()
+
+    def limits(r):
+        spec = P.DEVICES[r["device"]][r["action"]]
+        if not isinstance(spec, tuple):
+            return [r["value"], r["value"]], "保留明确操作"
+        lo, hi = interval(r, spec, "concession")
+        if name == "driver_monitor" and r["action"] == "brightness":
+            if (state.get("fan") or 0) < 4 or state.get("level") == "asleep":
+                lo = max(lo, 70)
+                return [lo, hi], "送风不足或闭眼，保留较高亮度下限"
+            return [lo, hi], "已确认风量至少 4 档，可接受较低亮度"
+        if name == "environment" and r["action"] == "fan" and (state.get("co2") or 0) > 1000:
+            lo = max(lo, 4)
+            return [lo, hi], "空气质量较差，要求至少 4 档"
+        return [lo, hi], "保留明确设定" if lo == hi else "按当前需求提供可让步范围"
+
+    @node.on(P.NEG_CFP)
+    def counter(topic, msg):
+        sid = msg["negotiation_id"]
+        now = now_ms()
+        for old, (deadline, _, _) in list(offers.items()):
+            if deadline <= now:
+                offers.pop(old)
+        if sid in offers or msg["round"] != 2 or not now < msg["expires_ms"] <= now + 500:
+            return
+        mine = [r for r in msg["requests"] if participant(r) == name]
+        if not mine:
+            return
+        bounds, reasons = {}, []
+        for r in mine:
+            bound, reason = limits(r)
+            bounds[r["request_id"]] = bound
+            reasons.append(reason)
+        offers[sid] = (msg["expires_ms"], mine, bounds)
+        node.publish(P.NEG_COUNTER, dict(negotiation_id=sid, sender=name, round=2,
+                                         bounds=bounds, reason="，".join(dict.fromkeys(reasons))), qos=1)
+
+    @node.on(P.NEG_CANDIDATE)
+    def vote(topic, msg):
+        sid = msg["negotiation_id"]
+        if sid not in offers or msg["round"] != 3:
+            return
+        deadline, mine, bounds = offers.pop(sid)
+        if now_ms() >= deadline:
+            return
+        v = msg["value"]
+        accept = True
+        for r in mine:
+            lo, hi = bounds[r["request_id"]]
+            (new_lo, new_hi), _ = limits(r)
+            if not within(r, v) or not lo <= v <= hi or not new_lo <= v <= new_hi:
+                accept = False
+        node.publish(P.NEG_VOTE, dict(negotiation_id=sid, sender=name, round=3,
+                                      value=v, accept=accept), qos=1)
+
+    @node.on(P.NEG_CANCEL)
+    @node.on(P.NEG_RESULT)
+    def forget(topic, msg):
+        offers.pop(msg.get("negotiation_id"), None)

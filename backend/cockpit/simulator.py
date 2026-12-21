@@ -13,7 +13,8 @@ import random
 import time
 
 from . import protocol as P
-from .bus import AgentNode, setup_logging
+from .bus import AgentNode, now_ms, setup_logging
+from .arbiter import validate_value
 
 PHYS_DT = 0.1  # 物理步长（秒）
 
@@ -72,6 +73,13 @@ def scenario_steps(name: str):
 
     if name == "baseline":
         return [(0, "常态行驶：车内 24℃，一人驾驶", lambda c, s: s.reset_cabin())]
+    if name == "negotiation":
+        return [
+            (0, "联合协商：副驾乘客准备休息", lambda c, s: c.seats.__setitem__(1, True)),
+            (2, "驾驶员疲劳，副驾同时表示灯光刺眼",
+             lambda c, s: (s.set_driver("tired", .48), s.say("车内灯光太亮了，有点刺眼"))),
+            (14, "驾驶员恢复清醒", driver("normal", .05)),
+        ]
     if name == "fatigue":
         return [
             (0, "场景一：疲劳驾驶。驾驶员开始疲劳，握力逐渐下降", lambda c, s: setattr(c, "grip_drift", -0.8)),
@@ -120,7 +128,7 @@ def scenario_steps(name: str):
     raise ValueError(f"未知场景 {name}")
 
 
-SCENARIOS = ["baseline", "fatigue", "cold_conflict", "air_quality", "collision", "distracted_collision", "demo"]
+SCENARIOS = ["baseline", "fatigue", "cold_conflict", "air_quality", "collision", "distracted_collision", "negotiation", "demo"]
 
 
 class Simulator:
@@ -207,6 +215,37 @@ class Simulator:
                           {"distance_m": round(c.distance, 2), "closing_speed_mps": round(c.closing, 2)})
 
 
+def register_actuator(node, cabin):
+    seen = {}
+
+    @node.on(P.CMD_EXEC_ALL)
+    def on_exec(topic, cmd):
+        now = now_ms()
+        cid = cmd["decision_id"]
+        if now >= cmd["expires_ms"] or cid in seen:
+            return
+        seen[cid] = cmd["expires_ms"]
+        device, action = cmd["device"], cmd["action"]
+        key = P.setting_key(device, action)
+        ok = False
+        if key in cabin.device and topic == P.CMD_EXEC.format(device=device):
+            value, note = validate_value(P.DEVICES[device][action], cmd.get("value"))
+            if value is not None and not note:
+                cabin.device[key] = value
+                ok = True
+        node.publish(P.EXEC_ACK, {"decision_id": cid, "device": device, "action": action,
+                                  "ok": ok, "value": cabin.device.get(key)}, qos=1)
+
+    def report():
+        now = now_ms()
+        for cid, deadline in list(seen.items()):
+            if now >= deadline:
+                del seen[cid]
+        node.publish(P.EXEC_STATE, {"state": cabin.device.copy()})
+
+    node.every(1.0, report)
+
+
 def main():
     setup_logging()
     ap = argparse.ArgumentParser()
@@ -229,15 +268,7 @@ def main():
     def on_control(topic, payload):
         sim.load(payload.get("scenario", "baseline"))
 
-    @node.on(P.CMD_EXEC_ALL)
-    def on_exec(topic, cmd):
-        key = P.setting_key(cmd["device"], cmd["action"])
-        if key in sim.cabin.device:
-            sim.cabin.device[key] = cmd["value"]
-
-    @node.on(P.DEVICE_STATE)
-    def on_device_state(topic, payload):
-        sim.cabin.device.update({k: v for k, v in payload.get("state", {}).items() if k in sim.cabin.device})
+    register_actuator(node, sim.cabin)
 
     node.every(PHYS_DT, sim.tick)
     node.every(1.0, sim.publish_sensors)

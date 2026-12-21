@@ -10,7 +10,7 @@ const timer = setInterval(() => (now.value = new Date()), 1000)
 onBeforeUnmount(() => clearInterval(timer))
 const clock = computed(() => now.value.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' }))
 
-const SHOWN = ['arbiter', 'environment', 'safety', 'passenger', 'driver_monitor', 'recorder', 'simulator', 'edge']
+const SHOWN = ['arbiter', 'coordinator', 'assistant', 'environment', 'safety', 'passenger', 'driver_monitor', 'recorder', 'simulator', 'edge']
 const agents = computed(() => SHOWN.filter((n) => n in cabin.agents)
   .map((n) => ({ name: n, label: AGENT_LABEL[n], online: cabin.agents[n] })))
 const scenarios = computed(() => cabin.sim.scenarios?.length ? cabin.sim.scenarios : Object.keys(SCENARIO_LABEL))

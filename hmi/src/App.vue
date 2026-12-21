@@ -10,9 +10,10 @@ import HomePage from './pages/HomePage.vue'
 import CabinPage from './pages/CabinPage.vue'
 import AssistantPage from './pages/AssistantPage.vue'
 import SafetyPage from './pages/SafetyPage.vue'
+import CoordinationPage from './pages/CoordinationPage.vue'
 import LogPage from './pages/LogPage.vue'
 
-const PAGES = { home: HomePage, cabin: CabinPage, assistant: AssistantPage, safety: SafetyPage, logs: LogPage }
+const PAGES = { home: HomePage, cabin: CabinPage, assistant: AssistantPage, safety: SafetyPage, coordination: CoordinationPage, logs: LogPage }
 onMounted(connect)
 </script>
 

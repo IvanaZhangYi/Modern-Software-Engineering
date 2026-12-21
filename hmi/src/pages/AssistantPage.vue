@@ -25,7 +25,7 @@ watch(() => sessions.value.map((s) => s.events.length + (s.done ? 1 : 0)).join()
 
 // 工具调用 + 观察结果合成一行
 const OUTCOME = {
-  executed: ['已执行', 'ok'], unchanged: ['无变化', 'muted'], rejected: ['被拒绝', 'danger'],
+  merged: ['联合执行已确认', 'ok'], executed: ['已执行', 'ok'], failed: ['执行失败', 'danger'], unchanged: ['无变化', 'muted'], rejected: ['被拒绝', 'danger'],
   needs_confirmation: ['需乘客确认', 'warn'], recommended: ['已发推荐卡片', 'info'],
   invalid: ['参数不合法', 'muted'], skipped: ['已跳过', 'muted'], timeout: ['等待超时', 'warn'],
 }

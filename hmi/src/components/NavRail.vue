@@ -8,6 +8,7 @@ const ITEMS = [
   { id: 'cabin', label: '座舱环境', icon: 'cabin' },
   { id: 'assistant', label: '智能助手', icon: 'assistant' },
   { id: 'safety', label: '安全与驾驶员', icon: 'safety' },
+  { id: 'coordination', label: '协同决策', icon: 'coordination' },
   { id: 'logs', label: '数据日志', icon: 'logs' },
 ]
 // 有待确认推荐 / 安全告警时在对应入口上加提示点

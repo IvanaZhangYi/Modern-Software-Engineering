@@ -13,9 +13,11 @@ import time
 MODULES = [
     "cockpit.recorder",
     "cockpit.arbiter",
+    "cockpit.coordinator",
     "cockpit.agents.environment",
     "cockpit.agents.safety",
     "cockpit.agents.passenger",
+    "cockpit.agents.assistant",
 ]
 
 
@@ -32,11 +34,14 @@ def main():
     if args.dms:
         dms = [sys.executable, "-m", "cockpit.agents.driver_monitor", "--source", args.dms_source]
         cmds.append(dms + (["--preview"] if args.dms_preview else []))
+    else:
+        cmds.append([sys.executable, "-m", "cockpit.agents.driver_monitor", "--state-only"])
     if not args.no_sim:
         sim = [sys.executable, "-m", "cockpit.simulator", "--scenario", args.scenario]
         cmds.append(sim + (["--no-driver"] if args.dms else []))
 
     procs = []
+    retries = {}
     for cmd in cmds:
         procs.append(subprocess.Popen(cmd))
         time.sleep(0.3)  # 仲裁器先于智能体就绪
@@ -44,6 +49,8 @@ def main():
 
     def shutdown(*_):
         for p in procs:
+            if p.poll() is not None:
+                continue
             if os.name == "nt":
                 p.terminate()  # Windows 不支持向子进程发 SIGINT，遗嘱消息会把状态置为离线
             else:
@@ -58,10 +65,15 @@ def main():
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
     while True:
-        for p, cmd in zip(procs, cmds):
-            if p.poll() is not None:
-                print(f"进程退出：{' '.join(cmd[2:])}（返回码 {p.returncode}）")
-                shutdown()
+        for i, (p, cmd) in enumerate(zip(procs, cmds)):
+            if p.poll() is None:
+                continue
+            now = time.monotonic()
+            due, delay = retries.get(i, (0, 1))
+            if now >= due:
+                print(f"{cmd[2]} 退出（{p.returncode}），独立重启", flush=True)
+                procs[i] = subprocess.Popen(cmd)
+                retries[i] = (now + delay, min(30, delay * 2))
         time.sleep(0.5)
 
 

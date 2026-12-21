@@ -11,9 +11,9 @@
 | 多智能体协同 | 环境调节、安全预警、乘客需求、驾驶员监测、智能助手各自独立运行，只通过 MQTT 发请求；仲裁器按 安全 > 驾驶员状态 > 乘客指令 > 舒适调节 统一裁决，按设置项占用（可用 `hold_s` 缩短），每次裁决写入 SQLite |
 | 智能助手（ReAct） | 多轮"模型判断 → 调用工具 → 执行 → 观察结果 → 再判断"，最多 4 轮；工具的观察结果里带有仲裁器的裁决（已执行 / 被谁占用而拒绝 / 需要乘客确认），模型据此调整做法；云端大模型不可用时用本地规则走同样的链路 |
 | 边云混合 | 边缘：MediaPipe 驾驶员监测、faster-whisper 语音转写、ONNX 表情识别；云端：OpenAI 兼容大模型（DeepSeek / 通义千问），超时 5 秒、断网自动降级 |
-| 主动服务 | 环境智能体自动调温（双温区、带滞回）、换气；乘客表情触发主动推荐；低风险操作直接执行可撤销，偏好类操作发推荐卡片；从确认 / 拒绝中学习偏好温度 |
+| 主动服务 | 环境智能体自动调温（双温区、带滞回）、换气；乘客表情触发主动推荐；低风险操作直接执行可撤销，偏好类操作发推荐卡片；从确认执行的乘客调温指令中学习偏好温度 |
 | 驾驶员安全 | 四级疲劳（正常 / 轻度 / 中度 / 重度或闭眼），结合连续闭眼时长、PERCLOS、哈欠次数、握力；中文语音播报（同一级别有冷却）；分心时碰撞预警阈值放大 1.4 倍 |
-| HMI | 车机风格：左侧导航、顶部状态栏、底部常驻双温区空调条；首页 / 座舱环境 / 智能助手 / 安全与驾驶员 / 数据日志五个页面，1280×720 不滚动，窄屏降级为单列 |
+| HMI | 车机风格：左侧导航、顶部状态栏、底部常驻双温区空调条；首页 / 座舱环境 / 智能助手 / 安全与驾驶员 / 协同决策 / 数据日志六个页面，1280×720 不滚动，窄屏降级为单列 |
 
 界面的布局思路（左侧导航栏、底部常驻空调条、助手页"对话 + 工具调用轨迹"）参考了 [DrivePilot-Cockpit](https://github.com/WaitsKid/DrivePilot-Cockpit)。该项目是非商业许可，本项目没有使用它的任何代码、图片、图标或音频，界面、图标和交互都是自己实现的。
 
@@ -33,6 +33,9 @@ cockpit-mvp/
 │   │   ├── protocol.py       # MQTT 主题、优先级、设备定义（所有智能体共用）
 │   │   ├── bus.py            # 智能体基类：连接、订阅分发、定时任务、在线状态
 │   │   ├── arbiter.py        # 仲裁器：按优先级裁决所有设备操作请求
+│   │   ├── coordinator.py    # 独立协商中心，管理反提案和投票
+│   │   ├── negotiation.py    # 各参与进程的范围评估、条件核验与投票
+│   │   ├── coordination.py   # 收集非紧急请求、计算可接受范围与动态权重、按项回退
 │   │   ├── recorder.py       # 把传感器数据、事件、决策、推荐反馈写入 SQLite，并更新偏好
 │   │   ├── preference.py     # 偏好学习（偏好温度指数滑动平均等）
 │   │   ├── cloud_llm.py      # 云端大模型配置（OpenAI 兼容接口）+ 断网时的本地兜底规则
@@ -46,6 +49,7 @@ cockpit-mvp/
 │   │   └── agents/
 │   │       ├── environment.py    # 环境调节智能体（目标温度来自学到的偏好）
 │   │       ├── safety.py         # 安全预警智能体（TTC）
+│   │       ├── assistant.py      # 独立 ReAct 助手、工具执行器与取消机制
 │   │       ├── passenger.py      # 乘客需求：本地规则、智能助手入口、表情触发的主动服务、推荐反馈
 │   │       └── driver_monitor.py # 驾驶员状态监测：摄像头 + MediaPipe（EAR / PERCLOS / MAR / 头部姿态 / 视线 / 握力）
 │   └── tests/                 # 单元测试（pytest）
@@ -75,7 +79,7 @@ source .venv/bin/activate              # Windows PowerShell: .venv\Scripts\Activ
 python -m cockpit.run_all --scenario demo
 ```
 
-`--scenario` 可选 `baseline`、`fatigue`、`cold_conflict`、`air_quality`、`collision`、`distracted_collision`、`demo`（依次播放全部场景，约 3 分钟）。也可以在 HMI 顶部点按钮切换场景。
+`--scenario` 可选 `baseline`、`fatigue`、`cold_conflict`、`air_quality`、`collision`、`distracted_collision`、`negotiation`（联合协商）、`demo`（依次播放原有场景，约 3 分钟）。也可以在 HMI 顶部点按钮切换场景。
 
 **3. 启动边缘推理服务**（网页驾驶员摄像头、乘客表情、语音转写）
 
@@ -216,12 +220,12 @@ curl -X POST 'http://127.0.0.1:8000/emotion/speech?seat=front_passenger&publish_
 乘客："有点闷，想安静一会儿"
   → 第 1 轮 get_cabin_state            读取设备、传感器、驾驶员 / 乘客状态
   → 第 2 轮 request_action air_mode=fresh   仲裁器：无变化（已经是外循环）
-           request_action fan=7            仲裁器：拒绝，被环境调节（驾驶员状态）占用，剩余 51 秒
+           request_action fan=7            仲裁器：拒绝，被驾驶员监测（驾驶员状态）占用，剩余 51 秒
            recommend volume=4              已发推荐卡片（音量是偏好设置，乘客没明确说）
   → 最终回复："当前已经是外循环。风量调到 7 档（驾驶员状态优先，暂不能调整）。建议音量调到 4，请在推荐卡片上确认。"
 ```
 
-- 代码：`backend/cockpit/agent_react.py`，入口在乘客需求智能体：HMI 智能助手页的提问（`cabin/agent/ask`），以及本地规则解析不了的模糊语音 / 文字。
+- 代码：`backend/cockpit/agent_react.py`，入口在独立进程 `agents/assistant.py`。HMI 和乘客需求智能体均通过 `cabin/agent/ask` 提交请求，助手经 `cabin/agent/recommend` 请求乘客进程管理推荐卡片。
 - 工具白名单（OpenAI tools / JSON Schema）：`get_cabin_state`、`request_action(device, action, value)`、`recommend(actions, reason)`。参数按 `protocol.DEVICES` 校验，非法参数返回 `invalid`。
 - `request_action` 以 `source=assistant`、乘客指令优先级发给仲裁器，并等待同一 `request_id` 的裁决（最多 2 秒），把"已执行 / 无变化 / 被谁占用而拒绝"原样作为观察结果交回模型。智能助手调温度时按体感类指令只占用 30 秒。
 - 护栏：温度、音乐、音量属于偏好设置（`protocol.PREFERENCE_SETTINGS`），只有乘客话里明确提到时才能直接执行，否则返回 `needs_confirmation`，模型要改用 `recommend` 发推荐卡片；同一次对话里同一设置项只请求一次，避免被拒后反复重试。
@@ -269,15 +273,17 @@ curl -X POST 'http://127.0.0.1:8000/emotion/speech?seat=front_passenger&publish_
 | `cabin/input/utterance` | HMI 输入框 / 边缘推理服务 /asr → 乘客需求 | `{text, source}` |
 | `cabin/state/passenger_emotion` | 边缘推理服务 /emotion/face → 乘客需求、HMI | `{emotion, confidence, scores, face, infer_ms}` |
 | `cabin/state/passenger_speech_emotion` | 边缘推理服务 /emotion/speech → 语音情绪订阅方 | `{emotion, confidence, scores, modality: speech, seat, audio_s, infer_ms}`；保留 calm 类别；乘客需求智能体订阅并与表情融合 |
-| `cabin/agent/ask` | HMI 智能助手页 → 乘客需求 | `{text, seat}` |
-| `cabin/agent/trace` | 乘客需求（智能助手）→ HMI、记录器 | 每一步：`{session_id, type: user/tool_call/observation/fallback/final, round, tool, args, observation, text, source}` |
+| `cabin/agent/ask` | HMI 或乘客需求 → 智能助手 | `{text, seat}` |
+| `cabin/agent/trace` | 智能助手 → HMI、记录器 | 每一步：`{session_id, type: user/tool_call/observation/fallback/final, round, tool, args, observation, text, source}` |
 | `cabin/agent/cancel` | HMI → 乘客需求 | 取消正在进行的对话 |
 | `cabin/hmi/recommend` | 乘客需求 → HMI、记录器 | 推荐卡片 `{recommendation_id, kind, title, text, actions, source: cloud/fallback/rules}` |
 | `cabin/hmi/notice` | 乘客需求 → HMI | 已自动执行的低风险操作 `{notice_id, title, text, undo_s}` |
 | `cabin/hmi/feedback` | HMI → 乘客需求、记录器 | `{recommendation_id, accepted}` 或 `{notice_id, undo}` |
 | `cabin/state/preference` | 记录器（retained） | 学到的偏好 `{preferences: {target_temp, playlist, accept.*, reject.*}}` |
 | `cabin/cmd/request/<device>` | 各智能体 → 仲裁器 | `{request_id, source, priority, device, action, value, reason, ts}` |
-| `cabin/cmd/exec/<device>` | 仲裁器 → 执行器、HMI | 最终执行的操作 |
+| `cabin/cmd/exec/<device>` | 仲裁器 → 执行器 | 待执行指令，携带 decision_id 和 expires_ms |
+| `cabin/actuator/ack` | 执行器 → 仲裁器 | 回报 decision_id、device、action、ok 和实际 value |
+| `cabin/actuator/state` | 执行器 → 仲裁器 | 每秒回读设备状态，用于重启或回执丢失后的校准 |
 | `cabin/decision` | 仲裁器 → 记录器、HMI | 每次裁决的结果、原因、被谁拦截或覆盖了谁 |
 | `cabin/device/state` | 仲裁器（retained） | 设备当前状态和占用情况 |
 | `cabin/agent/status/<name>` | 各智能体（retained + 遗嘱） | 在线状态 |
@@ -286,12 +292,56 @@ curl -X POST 'http://127.0.0.1:8000/emotion/speech?seat=front_passenger&publish_
 
 智能体之间**不直接控制设备**，一律发请求给仲裁器，由仲裁器统一下发。
 
-## 仲裁规则
+在线执行需要配套启动新版仲裁器和仿真器。只有在 1 秒内收到匹配的成功回执并核对实际值后，仲裁器才发布 `executed`。无需改变设备值的请求仍可按原规则更新占用。失败或值不符记为 `failed`，超时记为 `timeout`。超时后的回读仅校准状态，不补记成功。离线实验的 `Arbiter.decide` 仍使用同步仿真假设。
+
+推荐反馈按推荐 ID 统计一次。主副驾温度仅通过已执行的乘客明确指令学习，按裁决 ID 去重。接受推荐后调温失败或设定值未变化时，偏好温度保持原值。
+
+## 五个智能体和实时协商
+
+启动 MQTT、后端与 HMI 后，在左侧「协同决策」中点击「运行协商演示」。也可在 backend 目录运行 `python -m cockpit.run_all --scenario negotiation`。请使用仿真驾驶状态。网页摄像头或命令行 DMS 接管时，仿真器会停止发布驾驶员状态。页面仅展示连接后收到的消息，切换场景可重放。
+
+默认启动五个独立智能体进程（环境调节、安全预警、驾驶员监测、乘客需求、智能助手），另外启动协商中心、仲裁器、记录器和仿真器。进程退出后，启动器单独重启该进程，自动重启不恢复已中断的对话。驾驶员监测进程默认以 `--state-only` 订阅仿真或网页 DMS 状态并提出疲劳干预需求。开启 `--dms` 时在同一进程内采集摄像头。环境进程负责舒适与空气质量目标，安全进程发布风险和 P4 请求。
+
+### 三轮 MQTT 消息
+
+1. 仲裁器按设置项收集提案。跨来源请求使用 `cabin/negotiation/propose` 提交给独立协商中心，保留原始请求和每项的 `negotiation_id`。同批次各设置项共享 `plan_id`。
+2. 协商中心广播 `cfp`。参与方复核设备和感知状态，通过 `counter` 返回当前约束。例如驾驶员疲劳时，若风量不足 4 档或处于闭眼状态，驾驶员进程将示例中的亮度下限提高到 70%。中控屏的手动目标由乘客进程代为确认，原始来源仍为 hmi。
+3. 协商中心广播 `candidate`。各方再次核验并通过 `vote` 投票。所有参与方接受后，通过 `result` 返回仲裁器。仲裁器复核原始范围和占用，最终设备操作仍需回执。协调进程不能直接下发设备指令。
+
+协议主题均以 `cabin/negotiation/` 为前缀。`trace` 提供逐轮记录，记录器将其写入 SQLite 的 `event_log`。拒绝、无交集、参与方离线或超时均回退到固定优先级。严重风险和场景重置通过 `cancel` 取消协商，迟到结果不再采用。每轮反提案与投票各等待最多 150 ms，总预算从收集开始计算为 500 ms。时间为本机原型参数，受事件循环调度影响。
+
+当前支持依据已确认的设备状态调整让步范围。各项独立提交，不保证多个设备原子执行。MQTT 开发配置未提供身份认证，适合本机模拟验证。
+
+在项目根目录运行 `backend/.venv/bin/python experiments/e2e_negotiation.py` 可用隔离代理、临时数据库与本地规则测试智能助手、三方协商及执行回执。
+
+## 双层仲裁与联合决策
+
+默认使用 `COCKPIT_ARBITRATION=distributed`。设为 `joint` 可使用旧版进程内范围协商。可在 backend 目录使用 `COCKPIT_ARBITRATION=fixed python -m cockpit.run_all --scenario demo` 对比原有逐条仲裁。单独启动进程时，环境智能体和仲裁器应使用相同模式。离线 `Arbiter.decide` 仍走固定优先级。
+
+### 联合决策
+
+- P4 安全请求到达后直接进入最终仲裁，不等待协商，仍需设备回执。安全带操作限安全通道。对来源字段的校验不能代替 MQTT 身份认证。
+- 其他请求由仲裁器进程内的协调模块按 100 ms 窗口收集，用同一个 `plan_id` 标识，按设备设置项分别处理。不同温区的动作各自保留来源和优先级。
+- 数值请求可携带 `acceptable: [下限, 上限]`，无交集时再尝试预先声明的 `concession` 让步范围。两轮均为本地计算。未声明范围的请求按精确值处理，开关和枚举值不做数值折中。环境智能体同时提交疲劳、空气质量、常规舒适目标。表情触发的自动调灯用 P1，手动调节和确认推荐用 P2。
+- 每项只在共同允许的范围内选择加权平方偏差最小的值。同类目标共享该类权重，温区可使用已学习的对应温度。整数档位等距时优先减少改变。没有交集、收集阶段延迟超过 300 ms 或批次达到 64 条时，按固定优先级及同级最新请求选取。时间参数为仿真配置，受事件循环调度影响。
+- 选择优先级最高的参与请求负责下发。精确 P2 目标已经满足 P3 约束且等于选定值时，保留 P2。各项单独复核占用和过期时间。安全抢占可使尚未确认的联合操作失效。
+- 只有主请求收到成功确认或已符合目标时，其他参与请求才记为 `merged`，不重复执行、占用或学习。主请求失败、被拒或超时会同步给合并请求。日志页显示实际值，`cabin/coordination/plan` 和 SQLite 的 `event_log` 记录方案、权重、阶段与请求 ID。方案只表示选择结果，执行结果看 `cabin/decision`。
+
+| 情境（由上至下匹配） | 驾驶员 | 乘客 | 环境 | 历史偏好 |
+|---|---:|---:|---:|---:|
+| 疲劳或闭眼 | 55% | 15% | 20% | 10% |
+| CO₂ 超过 1000 ppm | 20% | 15% | 55% | 10% |
+| 乘客表达休息意愿 | 20% | 45% | 20% | 15% |
+| 常规 | 20% | 35% | 25% | 20% |
+
+驾驶员状态和空气情境有效期 6 秒，休息意愿最长 60 秒。权重只作用于可协商目标，不能突破允许范围。当前按设置项计算，允许依据已确认风量调整亮度约束，未实现任意跨设备替代和整批原子提交。
+
+### 最终仲裁
 
 优先级从高到低：安全（safety）> 驾驶员状态（driver_state）> 乘客指令（passenger_explicit）> 舒适调节（comfort_auto）。
 
 1. 请求不合法（未知设备、动作或优先级，或取值类型不对）或超过 5 秒才到达，直接拒绝。
-2. 一个请求执行后，会在一段时间内"占用"这个设置项（安全 30 秒、驾驶员状态 60 秒、乘客指令 120 秒、舒适调节不占用）。占用期间，**其他**智能体更低优先级的请求会被拒绝；同级或更高优先级的请求可以覆盖，同级时以新请求为准。智能体可以随时更新自己占用的设置项。
+2. 一个请求执行后，会在一段时间内"占用"这个设置项（安全 30 秒、驾驶员状态 60 秒、乘客指令 120 秒、舒适调节不占用）。占用期间，更低优先级的请求会被拒绝，同级或更高优先级的请求可以覆盖，同级时以新请求为准。疲劳解除后，环境智能体可以主动恢复其 P3 占用的设置项。
 3. 请求可以带可选字段 `hold_s`，把占用时长缩短到 min(hold_s, 该优先级默认值)，不能延长；实际占用秒数写进决策记录（`decision_log.hold_s`）。乘客说"有点冷 / 有点热"这类体感指令时每次只调 1℃，并带 `hold_s=30`；"调到 26 度""调高两度"这类明确数值的指令仍占用 120 秒。云端 / 兜底规则的推荐被确认后，其中的温度调整也按体感类处理（30 秒）。
 4. 数值超出设备范围时截断到合法范围（如空调 16–30℃）。
 5. 每次裁决都会记录来源、优先级、原因、实际占用时长，以及被谁拦截或覆盖了谁，写入 SQLite 的 `decision_log` 表。
@@ -305,6 +355,7 @@ curl -X POST 'http://127.0.0.1:8000/emotion/speech?seat=front_passenger&publish_
 | 疲劳驾驶 | 驾驶员状态变为疲劳 → 环境智能体以"驾驶员状态"优先级降温 2℃、加大风量、调亮灯光 → HMI 弹出疲劳提醒 |
 | 冲突仲裁 | 车内晒热，环境智能体降温；副驾说"有点冷"→ 乘客指令升温 1℃ 并占用 30 秒（体感指令）→ 这 30 秒内环境智能体的降温请求被拒绝，日志里能看到被谁拦截；30 秒后环境智能体重新接手 |
 | 空气质量 | 四人乘车、内循环，CO₂ 超过 1000 ppm → 切外循环并加大风量，CO₂ 回落后恢复内循环 |
+| 雷达异常 | 距离非正、字段缺失、数值无效、时间戳过期或连续 1 秒未收到新帧时提示雷达异常。异常期间不发释放预紧指令，恢复有效数据后重新判断 |
 | 碰撞预警 | 前车急刹，TTC ≤ 4 s 时预警，≤ 2.5 s 时红色告警并预紧安全带，风险解除后释放 |
 | 分心 + 碰撞 | 驾驶员分心时阈值放大 1.4 倍（5.6 s / 3.5 s），预警明显提前 |
 
@@ -318,7 +369,7 @@ HMI 右上角的输入框可以随时输入乘客的话（如"空调调高两度
 | 语音情绪与表情融合规则（`fuse_emotion`） | 语音结果 10 秒内有效、置信度 ≥ 0.5 才参与。没检测到人脸 → 用语音（calm 视为 neutral）；表情为负面而语音以 ≥ 0.7 判为平静 / 中性 / 开心 → 视为 neutral（FER2013 的 disgust 召回率仅约 10%，用第二个模态交叉验证）；表情为 neutral 而语音以 ≥ 0.7 判为负面 → 采用语音；其余以表情为准。融合状态在 `cabin/emotion_service/status` 的 `fusion` 字段 |
 | 乘客表情持续低落 | 推荐轻音乐 |
 | 模糊请求经云端理解后 | 推荐卡片，确认后以乘客指令（passenger_explicit）执行 |
-| 乘客确认 / 拒绝推荐 | 写入 `user_feedback`；确认调温时偏好温度按指数滑动平均（新值权重 0.3）更新，乘客明确调温也会更新；环境智能体每 30 秒读取偏好温度替代固定 24℃ |
+| 乘客确认 / 拒绝推荐 | 写入 `user_feedback`；推荐调温和直接调温均在执行器确认更改后按指数滑动平均更新一次（新值权重 0.3）；环境智能体每 30 秒读取偏好温度替代固定 24℃ |
 
 同一种情绪触发后冷却 5 分钟，被拒绝后冷却 10 分钟。低风险设置项在 `protocol.LOW_RISK_SETTINGS` 里配置。
 

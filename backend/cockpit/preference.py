@@ -1,4 +1,4 @@
-"""乘客偏好：从推荐反馈和乘客明确指令中学习，存在 SQLite 的 preference 表。
+"""乘客偏好：从推荐反馈和确认执行的乘客指令中学习，存在 SQLite 的 preference 表。
 
 - target_temp / target_temp_passenger：主驾 / 副驾温区的偏好温度，指数滑动平均（新值权重 ALPHA），
   限制在 18–28 ℃；环境智能体用它替代固定 24 ℃
@@ -34,10 +34,8 @@ def from_feedback(prefs: dict, rec: dict, accepted: bool) -> dict:
     changes = {key: int(prefs.get(key, 0)) + 1}
     if accepted:
         for a in rec.get("actions", []):
-            if a["device"] == "hvac" and a["action"] in ZONE_PREF:
-                key = ZONE_PREF[a["action"]]
-                changes[key] = _temp(prefs, a["value"], key)
-            elif (a["device"], a["action"]) == ("media", "playlist") and a["value"] != "off":
+            # 温度统一由执行回执学习，避免一次确认更新两次 EMA。
+            if (a["device"], a["action"]) == ("media", "playlist") and a["value"] != "off":
                 changes["playlist"] = a["value"]
     return changes
 
