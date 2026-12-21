@@ -368,6 +368,8 @@ def register_driver(node):
         if level not in P.FATIGUE_LEVELS or (not changed and time.monotonic() - last_sent < 15):
             return
         last_sent = time.monotonic()
+        policy.driver_light_target = P.demo_light_target(
+            msg.get("light_target") if msg.get("simulated") is True else None)
         for group in proposals(policy).values():
             for req in group:
                 if req["priority"] == "driver_state":

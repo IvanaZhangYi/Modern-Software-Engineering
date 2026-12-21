@@ -57,6 +57,7 @@ class EnvironmentPolicy:
         self.zones = {action: ZoneController(target_temp, band, settle) for action in P.TEMP_ZONES}
         self.sensors: dict = {}
         self.driver_level = "normal"
+        self.driver_light_target = P.LIGHT_REFERENCE
 
     # 兼容只有一个目标温度的用法：target 指主驾温区
     @property
@@ -81,7 +82,8 @@ class EnvironmentPolicy:
             fatigue += [
                 ("hvac", "set_temp", self.target - 2, "driver_state", "驾驶员疲劳，主驾温区降温提神"),
                 ("hvac", "fan", 5, "driver_state", "驾驶员疲劳，加大风量"),
-                ("cabin_light", "brightness", 80, "driver_state", "驾驶员疲劳，调亮车内灯光"),
+                ("cabin_light", "brightness", self.driver_light_target, "driver_state",
+                 f"疲劳情境亮度目标 {self.driver_light_target}%（仿真参数，未经实车标定）"),
             ]
 
         if co2 is not None:
@@ -197,6 +199,27 @@ def main():
             last_sent[key] = (signature, now)
             for req in reversed(group):
                 node.publish(P.CMD_REQUEST.format(device=req["device"]), req)
+
+    # 只在指定仿真场景同步复核一次，避免日常轮询去重吞掉环境方提案。
+    review = None
+
+    @node.on(P.SIM_RESET)
+    def reset_review(topic, payload):
+        nonlocal review
+        review = {"neg_rest": "cabin_light.brightness", "neg_air": "hvac.fan"}.get(payload.get("scenario"))
+
+    @node.on(P.PASSENGER_STATE)
+    def review_request(topic, payload):
+        nonlocal review
+        if not joint or not review or not payload.get("simulated"):
+            return
+        if not any(P.setting_key(a["device"], a["action"]) == review for a in payload.get("actions", [])):
+            return
+        key, review = review, None
+        group = [r for r in proposals(policy, True).get(key, []) if r["priority"] != "driver_state"]
+        last_sent[key] = (tuple((r["priority"], r["value"]) for r in group), time.monotonic())
+        for req in reversed(group):
+            node.publish(P.CMD_REQUEST.format(device=req["device"]), req)
 
     db_path = os.environ.get("COCKPIT_DB", DEFAULT_DB)
     default_target = policy.target

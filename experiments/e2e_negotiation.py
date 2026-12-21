@@ -33,6 +33,31 @@ def run():
                           for d in messages(P.DECISION)))
         print("PASS 三方协商与执行", submit["value"], submit["elapsed_ms"], "ms")
 
+        for scenario, setting, scene, outcome in [
+            ("neg_rest", "cabin_light.brightness", "rest", "SUBMIT"),
+            ("neg_air", "hvac.fan", "air", "SUBMIT"),
+            ("neg_conflict", "cabin_light.brightness", "fatigue", "FALLBACK"),
+        ]:
+            offset = len(messages(P.NEG_TRACE))
+            client.publish(P.SIM_CONTROL, json.dumps({"scenario": scenario, "light_target": 75}), qos=1)
+
+            def result():
+                rows = messages(P.NEG_TRACE)[offset:]
+                ids = {m["negotiation_id"] for m in rows if m["type"] == "PROPOSE"
+                       and m["sender"] == "passenger" and m["setting"] == setting and m["scene"] == scene}
+                return next((m for m in rows if m["negotiation_id"] in ids and m["type"] == outcome), None)
+
+            until(result)
+            final = result()
+            if outcome == "FALLBACK":
+                assert final["value"] == 75
+                assert final["fallback_reason"] == "各方没有共同范围"
+            until(lambda: any(d.get("plan_id") == final["plan_id"] and d.get("stage")
+                              and d["device"] + "." + d["action"] == setting
+                              and d["outcome"] in ("executed", "unchanged") and d["value"] == final["value"]
+                              for d in messages(P.DECISION)))
+            print("PASS", scenario, final["value"], final.get("fallback_reason"))
+
 
 if __name__ == "__main__":
     run()

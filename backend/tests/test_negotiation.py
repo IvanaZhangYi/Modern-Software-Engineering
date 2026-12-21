@@ -91,3 +91,94 @@ def test_absent_participant(negotiation, monkeypatch):
     monkeypatch.setattr(coordinator, "now_ms", lambda: later)
     center.timers[.05]()
     assert center.messages(P.NEG_RESULT)[0]["reason"] == "协商超时"
+
+
+def test_refresh_uses_fresh_id_same_deadline_and_single_dispatch(negotiation):
+    bus, clock, original = negotiation
+    clock[0] += .08
+    rejection = dict(negotiation_id=original["negotiation_id"], value=60, approved=False, refresh=True)
+    bus.send(P.NEG_RESULT, rejection)
+    first, second = bus.messages(P.NEG_START)
+    assert second["negotiation_id"] != first["negotiation_id"]
+    assert second["retry_of"] == first["negotiation_id"]
+    assert second["plan_id"] == first["plan_id"]
+    assert second["expires_ms"] <= first["expires_ms"]
+    bus.send(P.NEG_RESULT, dict(rejection, approved=True))
+    assert not bus.messages(LIGHT)
+    bus.send(P.NEG_RESULT, dict(rejection, negotiation_id=second["negotiation_id"]))
+    assert len(bus.messages(P.NEG_START)) == 2
+    assert [c["value"] for c in bus.messages(LIGHT)] == [80]
+
+
+@pytest.mark.parametrize("reason", ["budget", "generic", "interrupt"])
+def test_refresh_boundaries(negotiation, reason):
+    bus, clock, s = negotiation
+    if reason == "budget":
+        clock[0] += .36
+    if reason == "interrupt":
+        bus.send(P.SAFETY_ALERT, {"level": "critical"})
+    bus.send(P.NEG_RESULT, dict(negotiation_id=s["negotiation_id"], approved=False,
+                                value=60, refresh=reason != "generic"))
+    assert len(bus.messages(P.NEG_START)) == 1
+    assert len(bus.messages(LIGHT)) == int(reason != "interrupt")
+
+
+@pytest.mark.parametrize("scene,limits,expected,policy", [
+    ("rest", (40, 80), 45, "protected"),
+    ("fatigue", (40, 80), 57, "dynamic"),
+    ("rest", (70, 70), 70, "dynamic"),
+    ("normal", (40, 80), 45, "normal"),
+])
+def test_weight_comparison(scene, limits, expected, policy):
+    group = [dict(device="cabin_light", action="brightness", source=who, priority=priority,
+                  value=v, acceptable=bounds) for who, priority, v, bounds in [
+        ("driver_monitor", "driver_state", 72, [40, 100]),
+        ("passenger", "passenger_explicit", 45, [10, 80]),
+        ("environment", "environment", 23, [0, 80])]]
+    value, info = coordinator.compare_candidates(group, scene, None, 12, *limits)
+    assert (value, info["policy"]) == (expected, policy)
+    if policy == "protected":
+        assert (info["fixed_error"], info["dynamic_error"]) == (0, 1)
+
+
+def test_absent_role_uses_normal_weights(negotiation):
+    _, _, s = negotiation
+    value, info = coordinator.compare_candidates(s["requests"], "air", None, 70, 60, 70)
+    assert info["policy"] == "absent" and value == info["fixed"]
+
+
+@pytest.mark.parametrize("value,reason", [(20, "超出原提案"), (60, "不足 4 档")])
+def test_fallback_reason_survives_arbitration(negotiation, value, reason):
+    bus, _, s = negotiation
+    bus.send(P.NEG_RESULT, dict(negotiation_id=s["negotiation_id"], approved=True, value=value))
+    final = bus.messages(P.NEG_TRACE)[-1]
+    assert final["type"] == "FALLBACK" and reason in final["fallback_reason"]
+    assert bus.messages(P.JOINT_PLAN)[-1]["actions"][0]["fallback_reason"] == final["fallback_reason"]
+
+
+@pytest.mark.parametrize("text,target", [("风大一点", 5), ("风大点", 5), ("风太大", 1), ("风小一点", 1)])
+def test_air_demo_voice_direction(text, target):
+    from cockpit.agents.passenger import parse
+    assert parse(text, {"hvac.fan": 3})["actions"] == [("hvac", "fan", target)]
+
+
+@pytest.mark.parametrize("target,simulated,expected", [
+    (70, True, 70), (90, True, 90), (65, True, 80), ("85", True, 80), (75, False, 80)])
+def test_simulated_light_target(target, simulated, expected):
+    from cockpit.agents.driver_monitor import register_driver
+    bus = Bus()
+    register_driver(bus)
+    bus.send(P.DRIVER_STATE, dict(level="tired", simulated=simulated, light_target=target))
+    proposal, = bus.messages(P.CMD_REQUEST.format(device="cabin_light"))
+    assert proposal["value"] == expected
+    assert proposal["acceptable"] == [60, 90]
+
+
+def test_light_target_reset_when_switching_scenario():
+    from cockpit.simulator import Simulator
+    bus = Bus()
+    sim = Simulator(bus)
+    sim.load("negotiation", 75)
+    sim.load("fatigue", 90)
+    sim.load("neg_conflict")
+    assert [m["light_target"] for m in bus.messages(P.DRIVER_STATE)] == [75, 80, 80]

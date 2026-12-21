@@ -145,7 +145,7 @@ function onTrace(ev) {
   else s.events.push(ev)
 }
 
-export const runScenario = (scenario) => publish('cabin/sim/control', { scenario })
+export const runScenario = (scenario, light_target) => publish('cabin/sim/control', { scenario, light_target })
 export const controlEmotionService = (options) => publish('cabin/emotion_service/control', options)
 
 // HMI 上的手动操作也是乘客明确指令，同样经过仲裁器

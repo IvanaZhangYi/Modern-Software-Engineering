@@ -1,0 +1,7 @@
+﻿case,n,changed,agreed_fixed,agreed_dynamic,fixed_error,dynamic_error,gain
+normal,200,0,1,1,15.35,15.35,0
+rest,200,1,1,1,12.49,9.21,3.28
+air,200,0.71,1,1,18.21,14.46,3.75
+fatigue,200,0.33,1,1,16.25,14.31,1.94
+air_rest,200,0.71,1,1,18.21,14.46,3.75
+all,200,0.33,1,1,16.25,14.31,1.94

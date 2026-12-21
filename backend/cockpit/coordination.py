@@ -32,6 +32,12 @@ def interval(req, spec, field):
     return v, v
 
 
+def target_role(r):
+    if r["priority"] == "driver_state":
+        return 0
+    return 1 if r["priority"] == "passenger_explicit" or r["source"] == "passenger" else 2
+
+
 def negotiate(group, weights, preference, current):
     """先求交集，再尝试预授权让步。离散设置保留精确值，平局优先减少调整。"""
     first = group[0]
@@ -49,9 +55,7 @@ def negotiate(group, weights, preference, current):
         # 最小化各目标的加权平方偏差。每类目标共享一份权重。
         targets = defaultdict(list)
         for r in group:
-            role = (0 if r["priority"] == "driver_state" else
-                    1 if r["priority"] == "passenger_explicit" or r["source"] == "passenger" else 2)
-            targets[role].append(r["value"])
+            targets[target_role(r)].append(r["value"])
         if number(preference) and spec[0] <= preference <= spec[1]:
             targets[3].append(preference)
         center = sum(weights[k] * sum(v) / len(v) for k, v in targets.items()) / sum(
@@ -74,6 +78,7 @@ class Coordinator:
         self.dispatch, self.finish, self.clock = dispatch, finish, time.monotonic
         self.queue = {}
         self.distributed = distributed
+        self.retry_enabled = True
         self.fan_confirmed = lambda: True
         self.sessions = {}
         self.critical = False
@@ -208,17 +213,21 @@ class Coordinator:
         self.node.publish(P.JOINT_PLAN, dict(plan_id=plan, scene=scene, weights=WEIGHTS[scene],
                                              actions=actions, elapsed_ms=round((self.clock() - start)*1000)))
 
-    def begin(self, plan, key, scene, group, pref):
+    def begin(self, plan, key, scene, group, pref, *, previous=None):
         from .negotiation import trace
         sid = uuid.uuid4().hex[:16]
-        deadline = self.start + .5
+        start = previous["start"] if previous else self.start
+        deadline = start + .5
         session = dict(negotiation_id=sid, plan_id=plan, setting=key, scene=scene,
                        requests=group, preference=pref, current=self.arb.state[key],
                        expires_ms=now_ms()+int((deadline-self.clock())*1000))
-        self.sessions[sid] = dict(session, deadline=deadline, start=self.start)
+        if previous:
+            session["retry_of"] = previous["negotiation_id"]
+            session["expires_ms"] = min(session["expires_ms"], previous["expires_ms"])
+        self.sessions[sid] = dict(session, deadline=deadline, start=start)
         for r in group:
             trace(self.node, session, r["source"], "PROPOSE", 1, r.get("reason", ""),
-                  value=r["value"], scene=scene, weights=WEIGHTS[scene])
+                  value=r["value"], request_id=r["request_id"], scene=scene, weights=WEIGHTS[scene], retry_of=session.get("retry_of"))
         self.node.publish(P.NEG_START, session, qos=1)
 
     def result(self, topic, msg):
@@ -229,23 +238,46 @@ class Coordinator:
             return
         group = s["requests"]
         value = msg.get("value")
-        approved = (self.clock() < s["deadline"] and msg.get("approved") is True
-                    and all(within(r, value) for r in group))
-        if any(self.arb.prepare(r)["outcome"] == "rejected" for r in group):
-            approved = False
-        if (s["setting"] == "cabin_light.brightness" and group[0]["source"] == "driver_monitor"
-                and number(value) and value < 70 and (self.arb.state["hvac.fan"] < 4
-                or not self.fan_confirmed() or any(x["setting"] == "hvac.fan" for x in self.sessions.values()))):
-            approved = False
+        reason = None
+        if self.clock() >= s["deadline"]:
+            reason = "超过协商总时限"
+        elif msg.get("approved") is not True:
+            reason = msg.get("reason") or "未获得各方确认"
+        elif not all(within(r, value) for r in group):
+            reason = "候选值超出原提案授权范围"
+        rejected = next((d for d in map(self.arb.prepare, group) if d["outcome"] == "rejected"), None)
+        valid = rejected is None
+        # Only retry a stale driver lighting vote, never a generic failure. Fresh ID
+        # isolates late votes. Keep the original plan, deadline and authorizations.
+        if (self.retry_enabled and valid and not self.critical and not s.get("retry_of")
+                and msg.get("approved") is False and msg.get("refresh") is True
+                and s["setting"] == "cabin_light.brightness" and group[0]["source"] == "driver_monitor"
+                and number(value) and value < 70 and all(within(r, 70) for r in group)
+                and self.clock() < s["deadline"] - .05 and now_ms() < s["expires_ms"] - 50):
+            trace(self.node, s, "arbiter", "INFORM", 3, "驾驶员约束变化，重新征询一次")
+            return self.begin(s["plan_id"], s["setting"], s["scene"], group, s["preference"], previous=s)
+        if not valid:
+            reason = "仲裁复核未通过 · " + (rejected.get("note") or "原请求已失效")
+        if (not reason and s["setting"] == "cabin_light.brightness"
+                and group[0]["source"] == "driver_monitor" and number(value) and value < 70):
+            if any(x["setting"] == "hvac.fan" for x in self.sessions.values()):
+                reason = "风量仍在协商，暂不采用低于 70% 的亮度"
+            elif not self.fan_confirmed():
+                reason = "风量尚未确认，暂不采用低于 70% 的亮度"
+            elif self.arb.state["hvac.fan"] < 4:
+                reason = "已确认风量不足 4 档，亮度下限为 70%"
+        approved = reason is None
         stage = "实时协商" if approved else "固定优先级回退"
         if not approved:
             value = group[0]["value"]
             self.node.publish(P.NEG_CANCEL, dict(negotiation_id=sid), qos=1)
         action = self.apply(s["plan_id"], s["setting"], group, value, stage)
         action["negotiation_id"] = sid
+        if reason:
+            action["fallback_reason"] = reason
         self.publish(s["plan_id"], s["scene"], [action], s["start"])
         trace(self.node, s, "arbiter", "SUBMIT" if approved else "FALLBACK", 3,
-              stage, value=value, elapsed_ms=round((self.clock()-s["start"])*1000))
+              stage, value=value, fallback_reason=reason, elapsed_ms=round((self.clock()-s["start"])*1000))
 
     def apply(self, plan, key, group, value, stage):
         head = group[0]

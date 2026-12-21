@@ -1,0 +1,86 @@
+{
+  "revision": "e62bdb9aeddbda33ca3df68f939c89f60fd1da45",
+  "splits": {
+    "train": {
+      "url": "https://huggingface.co/datasets/kopetri/AutoTherm/resolve/e62bdb9aeddbda33ca3df68f939c89f60fd1da45/vehicle/train-00000-of-00001.parquet",
+      "sha256": "bcb4ac22b05456f489b9a29d1bf7958a2f52ad4551f4d9521cd06caf13512d83",
+      "frames": 855570,
+      "people": 16,
+      "missing": 0,
+      "duplicates": 17,
+      "labels": {
+        "0": 246807,
+        "1": 138373,
+        "2": 134278,
+        "3": 32908,
+        "-2": 109437,
+        "-1": 187246,
+        "-3": 6521
+      },
+      "temp": [
+        10,
+        35.4
+      ],
+      "air": [
+        0.1
+      ],
+      "pce": [
+        -1
+      ],
+      "windows": {
+        "10": {
+          "count": 2878,
+          "ties": 1
+        },
+        "30": {
+          "count": 959,
+          "ties": 0
+        },
+        "60": {
+          "count": 479,
+          "ties": 0
+        }
+      }
+    },
+    "test": {
+      "url": "https://huggingface.co/datasets/kopetri/AutoTherm/resolve/e62bdb9aeddbda33ca3df68f939c89f60fd1da45/vehicle/test-00000-of-00001.parquet",
+      "sha256": "ac8afc3c880b77c81d005e38188cc696693983ebead083fd2886ece655fb376e",
+      "frames": 213856,
+      "people": 4,
+      "missing": 42,
+      "duplicates": 7,
+      "labels": {
+        "0": 57547,
+        "1": 21535,
+        "2": 51547,
+        "3": 11773,
+        "-1": 55664,
+        "-2": 15790
+      },
+      "temp": [
+        14.9,
+        35.3
+      ],
+      "air": [
+        0.1
+      ],
+      "pce": [
+        -1
+      ],
+      "windows": {
+        "10": {
+          "count": 718,
+          "ties": 0
+        },
+        "30": {
+          "count": 238,
+          "ties": 0
+        },
+        "60": {
+          "count": 118,
+          "ties": 0
+        }
+      }
+    }
+  }
+}

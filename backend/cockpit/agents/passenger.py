@@ -98,7 +98,7 @@ def parse(text: str, state: dict, seat: str = "driver") -> dict:
     elif re.search(r"(好|有点|有些|太|很)?热", t) and "不热" not in t:
         actions += [("hvac", z, temps[z] - FEEL_STEP) for z in zones] + [("hvac", "fan", min(7, fan + 1))]
         intent = "feel_hot"
-    elif re.search(r"风(太)?大|风小一?点|小点风", t):
+    elif re.search(r"风(太)?大(?!一?点)|风小一?点|小点风", t):
         actions.append(("hvac", "fan", max(0, fan - 2)))
         intent = "fan_down"
     elif re.search(r"风(太)?小|风大一?点|大点风", t):

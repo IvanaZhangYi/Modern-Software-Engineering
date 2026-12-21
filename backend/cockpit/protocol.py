@@ -1,5 +1,14 @@
 """MQTT 主题、优先级和设备定义：所有智能体共用的消息协议。"""
 
+# 归一化仿真控制量。沿用最初版本的对照点，未做实车光度或人体标定。
+LIGHT_REFERENCE = 80
+LIGHT_TARGETS = (70, 75, 80, 85, 90)
+
+
+def demo_light_target(value):
+    return value if type(value) is int and value in LIGHT_TARGETS else LIGHT_REFERENCE
+
+
 # ---- 主题 ----
 SENSOR = "cabin/sensor/{name}"            # 仿真器/真实传感器 -> 各智能体
 SENSOR_ALL = "cabin/sensor/+"

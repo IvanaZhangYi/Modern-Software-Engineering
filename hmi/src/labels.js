@@ -16,6 +16,9 @@ export const FATIGUE_GRADE = ['正常', '轻度疲劳', '中度疲劳', '重度�
 
 export const SCENARIO_LABEL = {
   negotiation: '联合协商',
+  neg_rest: '休息调光',
+  neg_air: '换气协商',
+  neg_conflict: '灯光强冲突',
   baseline: '常态',
   fatigue: '疲劳驾驶',
   cold_conflict: '冲突仲裁',

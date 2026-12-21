@@ -80,6 +80,24 @@ def scenario_steps(name: str):
              lambda c, s: (s.set_driver("tired", .48), s.say("车内灯光太亮了，有点刺眼"))),
             (14, "驾驶员恢复清醒", driver("normal", .05)),
         ]
+    if name == "neg_rest":
+        return [
+            (0, "副驾准备休息，环境智能体维持常规照明", lambda c, s: c.seats.__setitem__(1, True)),
+            (2, "副驾希望调暗灯光", lambda c, s: s.say("我想休息，车内灯光太亮了")),
+        ]
+    if name == "neg_air":
+        return [
+            (0, "四人乘车，二氧化碳浓度升高",
+             lambda c, s: (setattr(c, "seats", [True] * 4), setattr(c, "co2", 1500.0))),
+            (2, "乘客希望加大风量，环境智能体核对换气需求", lambda c, s: s.say("风大一点")),
+        ]
+    if name == "neg_conflict":
+        return [
+            (0, "副驾乘客准备关灯", lambda c, s: c.seats.__setitem__(1, True)),
+            (2, "驾驶员疲劳需要照明，乘客明确要求关灯",
+             lambda c, s: (s.set_driver("tired", .48), s.say("关闭车内灯"))),
+            (14, "驾驶员恢复清醒", driver("normal", .05)),
+        ]
     if name == "fatigue":
         return [
             (0, "场景一：疲劳驾驶。驾驶员开始疲劳，握力逐渐下降", lambda c, s: setattr(c, "grip_drift", -0.8)),
@@ -128,7 +146,7 @@ def scenario_steps(name: str):
     raise ValueError(f"未知场景 {name}")
 
 
-SCENARIOS = ["baseline", "fatigue", "cold_conflict", "air_quality", "collision", "distracted_collision", "negotiation", "demo"]
+SCENARIOS = ["baseline", "fatigue", "cold_conflict", "air_quality", "collision", "distracted_collision", "negotiation", "neg_rest", "neg_air", "neg_conflict", "demo"]
 
 
 class Simulator:
@@ -138,6 +156,7 @@ class Simulator:
         self.simulate_driver = simulate_driver
         self.real_driver_until = 0.0
         self.driver = ("normal", 0.05)
+        self.light_target = P.LIGHT_REFERENCE
         self.scenario = "baseline"
         self.steps = []
         self.start = time.monotonic()
@@ -148,9 +167,11 @@ class Simulator:
         self.cabin.reset()
         self.node.publish(P.SIM_RESET, {"scenario": self.scenario})
 
-    def load(self, name: str):
+    def load(self, name: str, light_target=None):
         if name not in SCENARIOS:
             return
+        self.light_target = P.demo_light_target(
+            light_target if name in ("negotiation", "neg_conflict") else None)
         self.scenario = name
         self.reset_cabin()
         self.driver = ("normal", 0.05)
@@ -168,7 +189,8 @@ class Simulator:
             level, score = self.driver
             grade = P.fatigue_grade(level, score)
             self.node.publish(P.DRIVER_STATE, {"level": level, "score": score, "fatigue_grade": grade,
-                                               "fatigue_label": P.FATIGUE_GRADES[grade], "simulated": True})
+                                               "fatigue_label": P.FATIGUE_GRADES[grade], "simulated": True,
+                                               "light_target": self.light_target})
 
     def on_real_driver(self, payload):
         if payload.get("simulated") is False:
@@ -195,7 +217,8 @@ class Simulator:
     def publish_status(self, t=None):
         t = time.monotonic() - self.start if t is None else t
         self.node.publish(P.SIM_STATUS, {"scenario": self.scenario, "t": round(t, 1),
-                                         "narration": self.narration, "scenarios": SCENARIOS})
+                                         "narration": self.narration, "scenarios": SCENARIOS,
+                                         "light_targets": P.LIGHT_TARGETS, "light_target": self.light_target})
 
     def publish_sensors(self):
         c = self.cabin
@@ -266,7 +289,7 @@ def main():
 
     @node.on(P.SIM_CONTROL)
     def on_control(topic, payload):
-        sim.load(payload.get("scenario", "baseline"))
+        sim.load(payload.get("scenario", "baseline"), payload.get("light_target"))
 
     register_actuator(node, sim.cabin)
 

@@ -1,20 +1,51 @@
 """独立的协商进程。仲裁器持有原始请求与总时限，本进程只返回各方同意的候选值。"""
 from . import protocol as P
 from .bus import AgentNode, now_ms, setup_logging
-from .coordination import WEIGHTS, negotiate, number
+from .coordination import WEIGHTS, negotiate, number, target_role
 from .negotiation import participant, trace, within
 
 ROUND_MS = 150
 
 
-def register_handlers(node):
+def compare_candidates(group, scene, preference, current, lo, hi, *, protect=True):
+    """以同一反提案交集比较两套权重，保护情境目标的平均绝对偏差。"""
+    def solve(context):
+        value, _ = negotiate(group, WEIGHTS[context], preference, current)
+        return max(lo, min(hi, value)) if number(value) else value
+
+    dynamic = solve(scene)
+    if not protect or not number(dynamic):
+        return dynamic, None
+    fixed = dynamic if scene == "normal" else solve("normal")
+    role = {"fatigue": 0, "rest": 1, "air": 2}.get(scene)
+    targets = [r["value"] for r in group if target_role(r) == role]
+
+    def error(x):
+        return sum(abs(x - t) for t in targets) / len(targets) if targets else None
+
+    before, after = error(fixed), error(dynamic)
+    if role is None:
+        policy = "normal"
+    elif not targets:
+        policy = "absent"
+    elif after > before + 1e-9:
+        policy = "protected"
+    else:
+        policy = "dynamic"
+    value = dynamic if policy == "dynamic" else fixed
+    return value, dict(fixed=fixed, dynamic=dynamic, role=role, policy=policy,
+                       fixed_error=before, dynamic_error=after, weights=WEIGHTS[
+                           scene if policy == "dynamic" else "normal"])
+
+
+def register_handlers(node, *, protect=True):
     active = {}
 
-    def end(s, reason, approved=False):
+    def end(s, reason, approved=False, *, refresh=False):
         sid = s["negotiation_id"]
         active.pop(sid, None)
         node.publish(P.NEG_RESULT, dict(negotiation_id=sid, approved=approved,
-                                        value=s.get("value"), reason=reason), qos=1)
+                                        value=s.get("value"), reason=reason, refresh=refresh), qos=1)
         trace(node, s, "coordinator", "INFORM", s["round"], reason)
 
     def expired(s):
@@ -59,17 +90,16 @@ def register_handlers(node):
         if s["counters"].keys() != s["members"]:
             return
         group = s["requests"]
-        value, _ = negotiate(group, WEIGHTS[s["scene"]], s["preference"], s["current"])
         limits = [s["counters"][participant(r)][r["request_id"]] for r in group]
         lo, hi = max(a for a, _ in limits), min(b for _, b in limits)
         if lo > hi:
             return end(s, "各方没有共同范围")
-        if number(value):
-            value = max(lo, min(hi, value))
+        value, comparison = compare_candidates(
+            group, s["scene"], s["preference"], s["current"], lo, hi, protect=protect)
         if not all(within(r, value) for r in group):
             return end(s, "候选值不符合原提案")
         s.update(round=3, value=value, due=now_ms()+ROUND_MS)
-        trace(node, s, "coordinator", "CANDIDATE", 3, "请求确认候选值", value=value)
+        trace(node, s, "coordinator", "CANDIDATE", 3, "请求确认候选值", value=value, comparison=comparison)
         node.publish(P.NEG_CANDIDATE, dict(negotiation_id=s["negotiation_id"], round=3, value=value), qos=1)
 
     @node.on(P.NEG_VOTE)
@@ -83,7 +113,8 @@ def register_handlers(node):
         yes = msg.get("accept") is True
         trace(node, s, who, "ACCEPT" if yes else "REJECT", 3, "同意" if yes else "当前约束已变化")
         if not yes:
-            return end(s, "参与方拒绝候选值")
+            return end(s, "参与方拒绝候选值",
+                       refresh=who == "driver_monitor" and msg.get("accept") is False)
         s["voters"].add(who)
         if s["voters"] == s["members"]:
             end(s, "全部参与方确认", True)
