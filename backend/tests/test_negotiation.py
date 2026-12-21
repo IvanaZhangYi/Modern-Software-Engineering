@@ -10,14 +10,15 @@ from test_execution_feedback import Bus
 
 
 @pytest.fixture
-def negotiation(monkeypatch):
+def negotiation(monkeypatch, request):
+    other = getattr(request, "param", "passenger")
     clock = [10.]
     monkeypatch.setattr(coordination, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     bus = Bus()
     arbiter.register_handlers(bus, distributed=True)
     for who, priority, value, bounds in [
         ("driver_monitor", "driver_state", 80, [60, 90]),
-        ("passenger", "passenger_explicit", 30, [20, 70]),
+        (other, "passenger_explicit", 30, [20, 70]),
     ]:
         r = arbiter.make_request(who, priority, "cabin_light", "brightness", value, "test")
         bus.send(P.CMD_REQUEST_ALL, dict(r, acceptable=bounds))
@@ -182,3 +183,31 @@ def test_light_target_reset_when_switching_scenario():
     sim.load("fatigue", 90)
     sim.load("neg_conflict")
     assert [m["light_target"] for m in bus.messages(P.DRIVER_STATE)] == [75, 80, 80]
+
+
+@pytest.mark.parametrize("who,negotiation", [
+    ("driver_monitor", "passenger"), ("passenger", "passenger"),
+    ("environment", "environment"), ("assistant", "assistant"),
+], indirect=["negotiation"])
+def test_member_refusal_restarts_and_stops_after_three_attempts(negotiation, who):
+    bus, _, session = negotiation
+    center = Bus()
+    coordinator.register_handlers(center)
+    for attempt in range(1, 4):
+        s = bus.messages(P.NEG_START)[-1]
+        assert s["attempt"] == attempt and s["expires_ms"] <= session["expires_ms"]
+        sid = s["negotiation_id"]
+        center.send(P.NEG_START, s)
+        for r in s["requests"]:
+            center.send(P.NEG_COUNTER, dict(negotiation_id=sid, sender=r["source"], round=2,
+                                             bounds={r["request_id"]: r["acceptable"]}))
+        proposal = center.messages(P.NEG_CANDIDATE)[-1]
+        center.send(P.NEG_VOTE, dict(proposal, sender="outsider", accept=False))
+        assert len(center.messages(P.NEG_RESULT)) == attempt - 1
+        center.send(P.NEG_VOTE, dict(proposal, sender=who, accept=False))
+        rejection = center.messages(P.NEG_RESULT)[-1]
+        assert rejection["rejected_by"] == who
+        bus.send(P.NEG_RESULT, rejection)
+        bus.send(P.NEG_RESULT, dict(rejection, approved=True))
+    assert len(bus.messages(P.NEG_START)) == 3
+    assert len(bus.messages(LIGHT)) == 1

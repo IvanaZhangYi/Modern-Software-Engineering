@@ -10,6 +10,7 @@ from .bus import now_ms
 WINDOW = 0.100
 BUDGET = 0.300
 MAX_BATCH = 64
+MAX_ATTEMPTS = 3
 # 驾驶状态、乘客需求、环境、历史偏好
 WEIGHTS = {
     "normal": (.20, .35, .25, .20),
@@ -218,7 +219,8 @@ class Coordinator:
         sid = uuid.uuid4().hex[:16]
         start = previous["start"] if previous else self.start
         deadline = start + .5
-        session = dict(negotiation_id=sid, plan_id=plan, setting=key, scene=scene,
+        session = dict(attempt=previous["attempt"] + 1 if previous else 1,
+                       progressive=self.retry_enabled, negotiation_id=sid, plan_id=plan, setting=key, scene=scene,
                        requests=group, preference=pref, current=self.arb.state[key],
                        expires_ms=now_ms()+int((deadline-self.clock())*1000))
         if previous:
@@ -227,7 +229,7 @@ class Coordinator:
         self.sessions[sid] = dict(session, deadline=deadline, start=start)
         for r in group:
             trace(self.node, session, r["source"], "PROPOSE", 1, r.get("reason", ""),
-                  value=r["value"], request_id=r["request_id"], scene=scene, weights=WEIGHTS[scene], retry_of=session.get("retry_of"))
+                  value=r["value"], request_id=r["request_id"], scene=scene, weights=WEIGHTS[scene])
         self.node.publish(P.NEG_START, session, qos=1)
 
     def result(self, topic, msg):
@@ -247,14 +249,18 @@ class Coordinator:
             reason = "候选值超出原提案授权范围"
         rejected = next((d for d in map(self.arb.prepare, group) if d["outcome"] == "rejected"), None)
         valid = rejected is None
-        # Only retry a stale driver lighting vote, never a generic failure. Fresh ID
-        # isolates late votes. Keep the original plan, deadline and authorizations.
-        if (self.retry_enabled and valid and not self.critical and not s.get("retry_of")
+        # 仅接受参与方明确拒绝或尚有让步空间的无交集结果。旧版无来源刷新最多一次。
+        from .negotiation import participant
+        who = msg.get("rejected_by")
+        refusal = (who in [participant(r) for r in group] and all(within(r, value) for r in group))
+        legacy = (who is None and s["attempt"] == 1 and s["setting"] == "cabin_light.brightness"
+                  and group[0]["source"] == "driver_monitor" and number(value) and value < 70
+                  and all(within(r, 70) for r in group))
+        if (self.retry_enabled and valid and not self.critical and s["attempt"] < MAX_ATTEMPTS
                 and msg.get("approved") is False and msg.get("refresh") is True
-                and s["setting"] == "cabin_light.brightness" and group[0]["source"] == "driver_monitor"
-                and number(value) and value < 70 and all(within(r, 70) for r in group)
+                and (refusal or legacy or msg.get("expand") is True)
                 and self.clock() < s["deadline"] - .05 and now_ms() < s["expires_ms"] - 50):
-            trace(self.node, s, "arbiter", "INFORM", 3, "驾驶员约束变化，重新征询一次")
+            trace(self.node, s, "arbiter", "RETRY", 3, reason + "，重新征询各方")
             return self.begin(s["plan_id"], s["setting"], s["scene"], group, s["preference"], previous=s)
         if not valid:
             reason = "仲裁复核未通过 · " + (rejected.get("note") or "原请求已失效")

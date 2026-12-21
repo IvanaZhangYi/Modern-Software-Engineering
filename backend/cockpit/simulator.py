@@ -73,7 +73,7 @@ def scenario_steps(name: str):
 
     if name == "baseline":
         return [(0, "常态行驶：车内 24℃，一人驾驶", lambda c, s: s.reset_cabin())]
-    if name == "negotiation":
+    if name in ("negotiation", "neg_retry"):
         return [
             (0, "联合协商：副驾乘客准备休息", lambda c, s: c.seats.__setitem__(1, True)),
             (2, "驾驶员疲劳，副驾同时表示灯光刺眼",
@@ -146,7 +146,7 @@ def scenario_steps(name: str):
     raise ValueError(f"未知场景 {name}")
 
 
-SCENARIOS = ["baseline", "fatigue", "cold_conflict", "air_quality", "collision", "distracted_collision", "negotiation", "neg_rest", "neg_air", "neg_conflict", "demo"]
+SCENARIOS = ["baseline", "fatigue", "cold_conflict", "air_quality", "collision", "distracted_collision", "negotiation", "neg_retry", "neg_rest", "neg_air", "neg_conflict", "demo"]
 
 
 class Simulator:
@@ -202,7 +202,8 @@ class Simulator:
             self.publish_driver()
 
     def say(self, text):
-        self.node.publish(P.UTTERANCE, {"text": text, "seat": "front_passenger", "simulated": True})
+        self.node.publish(P.UTTERANCE, {"text": text, "seat": "front_passenger", "simulated": True,
+                                       "simulate_revision": self.scenario == "neg_retry"})
 
     def tick(self):
         t = time.monotonic() - self.start

@@ -34,6 +34,7 @@ def run():
         print("PASS 三方协商与执行", submit["value"], submit["elapsed_ms"], "ms")
 
         for scenario, setting, scene, outcome in [
+            ("neg_retry", "cabin_light.brightness", "fatigue", "SUBMIT"),
             ("neg_rest", "cabin_light.brightness", "rest", "SUBMIT"),
             ("neg_air", "hvac.fan", "air", "SUBMIT"),
             ("neg_conflict", "cabin_light.brightness", "fatigue", "FALLBACK"),
@@ -49,6 +50,13 @@ def run():
 
             until(result)
             final = result()
+            if scenario == "neg_retry":
+                chain = [m for m in light() if m["plan_id"] == final["plan_id"]]
+                assert [m["attempt"] for m in chain if m["type"] == "RETRY"] == [1, 2], chain
+                assert any(m["type"] == "REJECT" and m["sender"] == "passenger" for m in chain)
+                assert [next(iter(m["bounds"].values()))[1] for m in chain
+                        if m["type"] == "COUNTER_PROPOSE" and m["sender"] == "passenger"] == [70, 55, 70]
+                assert final["attempt"] == 3 and final["elapsed_ms"] <= 500
             if outcome == "FALLBACK":
                 assert final["value"] == 75
                 assert final["fallback_reason"] == "各方没有共同范围"

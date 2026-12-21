@@ -18,6 +18,7 @@ export const SCENARIO_LABEL = {
   negotiation: '联合协商',
   neg_rest: '休息调光',
   neg_air: '换气协商',
+  neg_retry: '动态重协商',
   neg_conflict: '灯光强冲突',
   baseline: '常态',
   fatigue: '疲劳驾驶',

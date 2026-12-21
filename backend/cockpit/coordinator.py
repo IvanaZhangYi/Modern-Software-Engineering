@@ -1,7 +1,7 @@
 """独立的协商进程。仲裁器持有原始请求与总时限，本进程只返回各方同意的候选值。"""
 from . import protocol as P
 from .bus import AgentNode, now_ms, setup_logging
-from .coordination import WEIGHTS, negotiate, number, target_role
+from .coordination import WEIGHTS, interval, negotiate, number, target_role
 from .negotiation import participant, trace, within
 
 ROUND_MS = 150
@@ -41,11 +41,12 @@ def compare_candidates(group, scene, preference, current, lo, hi, *, protect=Tru
 def register_handlers(node, *, protect=True):
     active = {}
 
-    def end(s, reason, approved=False, *, refresh=False):
+    def end(s, reason, approved=False, *, rejected_by=None, expand=False):
         sid = s["negotiation_id"]
         active.pop(sid, None)
         node.publish(P.NEG_RESULT, dict(negotiation_id=sid, approved=approved,
-                                        value=s.get("value"), reason=reason, refresh=refresh), qos=1)
+                                        value=s.get("value"), reason=reason, rejected_by=rejected_by,
+                                        expand=expand, refresh=bool(rejected_by or expand)), qos=1)
         trace(node, s, "coordinator", "INFORM", s["round"], reason)
 
     def expired(s):
@@ -93,7 +94,11 @@ def register_handlers(node, *, protect=True):
         limits = [s["counters"][participant(r)][r["request_id"]] for r in group]
         lo, hi = max(a for a, _ in limits), min(b for _, b in limits)
         if lo > hi:
-            return end(s, "各方没有共同范围")
+            # 只有原授权范围存在交集时才值得继续让步。
+            full = [interval(r, P.DEVICES[r["device"]][r["action"]], "concession") for r in group]
+            expand = (any("concession" in r for r in group)
+                      and max(a for a, _ in full) <= min(b for _, b in full))
+            return end(s, "各方没有共同范围", expand=expand)
         value, comparison = compare_candidates(
             group, s["scene"], s["preference"], s["current"], lo, hi, protect=protect)
         if not all(within(r, value) for r in group):
@@ -110,11 +115,12 @@ def register_handlers(node, *, protect=True):
             return
         if who not in s["members"] or who in s["voters"] or msg.get("value") != s["value"]:
             return
-        yes = msg.get("accept") is True
-        trace(node, s, who, "ACCEPT" if yes else "REJECT", 3, "同意" if yes else "当前约束已变化")
+        if type(msg.get("accept")) is not bool:
+            return
+        yes = msg["accept"]
+        trace(node, s, who, "ACCEPT" if yes else "REJECT", 3, "同意" if yes else msg.get("reason") or "当前约束已变化")
         if not yes:
-            return end(s, "参与方拒绝候选值",
-                       refresh=who == "driver_monitor" and msg.get("accept") is False)
+            return end(s, "参与方拒绝候选值", rejected_by=who)
         s["voters"].add(who)
         if s["voters"] == s["members"]:
             end(s, "全部参与方确认", True)

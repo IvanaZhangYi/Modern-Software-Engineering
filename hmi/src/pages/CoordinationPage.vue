@@ -3,14 +3,16 @@ import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { cabin, runScenario } from '../cabin'
 import { AGENT_LABEL, SETTING_LABEL, formatSetting } from '../labels'
 
-import { terminal, summarize } from '../negotiation'
+import { terminal, summarize, roundsFor, driverCheck } from '../negotiation'
 
 const demos = [
   { id:'negotiation', label:'疲劳调光', info:'驾驶员需要提神照明，副驾希望调暗灯光' },
   { id:'neg_rest', label:'乘客休息', info:'副驾准备休息，与环境智能体协商亮度' },
   { id:'neg_air', label:'空气质量', info:'二氧化碳浓度升高，乘客与环境智能体共同调整风量' },
-  { id:'neg_conflict', label:'强冲突', info:'副驾明确要求关灯，驾驶员需要保持照明' }
+
 ]
+const fallbackDemo = { id:'neg_conflict', label:'强冲突回退', info:'乘客要求关灯（10%），低于驾驶员亮度下限。无共同范围时，优先采用驾驶员目标。' }
+const retryDemo = { id:'neg_retry', label:'动态重协商', info:'乘客在投票时将亮度上限收紧到 40%，再让步至 55%、70%，三方重新确认。' }
 const scenario = ref(demos[0])
 const lightTarget = ref(80)
 const adjustable = computed(() => ['negotiation','neg_conflict'].includes(scenario.value.id))
@@ -48,7 +50,7 @@ const zones = computed(() => {
 const percent = v => (v * 100).toFixed(2) + '%'
 const agents = ['environment', 'safety', 'driver_monitor', 'passenger', 'assistant']
 const online = name => cabin.connected && cabin.agents[name]
-const labels = { PROPOSE: '提案', CFP: '征询', COUNTER_PROPOSE: '反提案', CANDIDATE: '候选',
+const labels = { RETRY:'重新征询', PROPOSE: '提案', CFP: '征询', COUNTER_PROPOSE: '反提案', CANDIDATE: '候选',
   ACCEPT: '同意', REJECT: '拒绝', INFORM: '通知', CANCEL: '取消', SUBMIT: '提交', FALLBACK: '回退' }
 const scenes = { normal: '常规', air: '换气', fatigue: '驾驶员疲劳', rest: '乘客休息' }
 const outcomes = { executed: '已执行', unchanged: '已满足', rejected: '被拒绝', failed: '执行失败', timeout: '回执超时' }
@@ -62,10 +64,12 @@ const sessions = computed(() => {
   return [...groups.values()].slice(0, 20)
 })
 const history = computed(() => sessions.value.map(group => ({
-  ...group[0], status:terminal(group)?.type
+  ...group[0], status:terminal(group)?.type || group.find(m => m.type === 'RETRY')?.type
 })))
 const rows = computed(() => sessions.value.find(r => r[0].negotiation_id === selected.value) || sessions.value[0] || [])
 const first = computed(() => rows.value[0])
+const rounds = computed(() => roundsFor(sessions.value, first.value))
+const currentRound = computed(() => rounds.value.find(r => r.id === first.value?.negotiation_id))
 const last = computed(() => terminal(rows.value) || rows.value.at(-1))
 const decision = computed(() => cabin.decisions.find(d => d.plan_id === first.value?.plan_id &&
   d.device + '.' + d.action === first.value?.setting && d.stage && d.outcome !== 'merged'))
@@ -73,13 +77,14 @@ const time = ts => new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })
 const phases = ['各方提案', '可接受范围', '候选与投票', '仲裁与执行']
 const phaseOf = m => ({ PROPOSE: 0, CFP: 1, COUNTER_PROPOSE: 1, CANDIDATE: 2,
   ACCEPT: 2, REJECT: 2, INFORM: 2 }[m.type] ?? 3)
-const finished = computed(() => last.value && ['SUBMIT', 'CANCEL', 'FALLBACK'].includes(last.value.type))
+const finished = computed(() => rounds.value.at(-1)?.end)
 const waiting = ref(false)
 const warning = ref('')
 const replayStep = ref(null)
 const playing = computed(() => replayStep.value != null)
 const step = computed(() => replayStep.value ?? (last.value ? phaseOf(last.value) : 0))
 const visible = computed(() => rows.value.filter(m => phaseOf(m) <= step.value))
+const constraint = computed(() => driverCheck(visible.value))
 const proposals = computed(() => visible.value.filter(m => m.type === 'PROPOSE'))
 // 仲裁器按优先级和请求时间降序发布提案，回退时使用第一项。
 const baseline = computed(() => proposals.value[0]?.value)
@@ -126,9 +131,11 @@ const strategies = computed(() => [
 const fallback = computed(() => result.value?.fallback_reason ||
   visible.value.find(m => m.type === 'INFORM' && m.detail !== '全部参与方确认')?.detail || '旧记录未提供回退原因')
 const summary = computed(() => {
+  if (step.value === 3 && currentRound.value?.retry)
+    return currentRound.value.rejected?.detail || currentRound.value.retry.detail
   if (result.value) {
     if (result.value.type === 'CANCEL') return '协商取消 · ' + result.value.detail
-    if (result.value.type === 'FALLBACK') return '回退至 ' + fmt(result.value.value) + ' · ' + fallback.value
+    if (result.value.type === 'FALLBACK') return fallback.value + ' · 按固定优先级回退至 ' + fmt(result.value.value)
     const delta = result.value.value - baseline.value
     if (lighting.value && Number.isFinite(delta) && delta !== 0)
       return '比固定优先级' + (delta < 0 ? '降低 ' : '提高 ') + Math.abs(delta) + ' 个百分点'
@@ -151,11 +158,20 @@ function choose(id) {
   warning.value = ''
   selected.value = id
 }
-function replay(id) {
-  choose(id)
+function replay() {
+  const ids = rounds.value.map(r => r.id)
+  choose(ids[0])
+  let index = 0
   function advance(i) {
     replayStep.value = i < 3 ? i : null
-    if (i < 3) timer = setTimeout(() => advance(i + 1), 1600)
+    if (i < 3) timer = setTimeout(() => advance(i + 1), ids.length > 1 ? 850 : 1600)
+    else if (index + 1 < ids.length) {
+      replayStep.value = 3
+      timer = setTimeout(() => {
+        selected.value = ids[++index]
+        advance(0)
+      }, 1400)
+    }
   }
   advance(0)
 }
@@ -179,7 +195,10 @@ watch(sessions, groups => {
       && group.some(r => r.type === 'PROPOSE' && r.sender === 'passenger')
       && terminal(group)
   })
-  if (session) replay(session[0].negotiation_id)
+  if (session) {
+    selected.value = session[0].negotiation_id
+    replay()
+  }
 })
 </script>
 
@@ -191,6 +210,10 @@ watch(sessions, groups => {
         <button v-for="d in demos" :key="d.id" :aria-pressed="!thermal && scenario.id === d.id"
           :disabled="waiting" :title="d.info" @click="scenario=d; thermal=false; warning=''">{{ d.label }}</button>
       </div>
+      <button class="btn" :disabled="waiting || !supported(retryDemo) || !online('simulator') || !online('coordinator')"
+        :title="supported(retryDemo) ? retryDemo.info : '请重启仿真器'" @click="scenario=retryDemo; demo()">一键重协商</button>
+      <button class="btn" :disabled="waiting || !supported(fallbackDemo) || !online('simulator') || !online('coordinator')"
+        :title="fallbackDemo.info" @click="scenario=fallbackDemo; demo()">一键回退</button>
       <button class="btn" :aria-pressed="thermal" @click="thermal = !thermal">{{ thermal ? '返回协商' : '温度对照' }}</button>
       <button class="btn run" :disabled="!supported(scenario) || !online('simulator') || !online('coordinator') || waiting" @click="demo">{{ waiting ? '场景启动中…' : !supported(scenario) ? '需重启后端' : '运行协商演示' }}</button>
     </div>
@@ -214,8 +237,9 @@ watch(sessions, groups => {
     </section>
     <template v-else>
     <div class="panel metrics">
-      <small>最近 {{ sessions.length }} 次协商<br>不计取消和进行中</small>
-      <div v-for="[label,value,n] in stats" :key="label">
+      <small>最近 {{ sessions.length }} 轮<br>仅统计已仲裁项</small>
+      <div v-for="[label,value,n] in stats" :key="label"
+        :class="{warn: ['优先级回退','提案违反驾驶员约束','仲裁后违反驾驶员约束'].includes(label) && parseInt(n) > 0}">
         <span>{{ label }}</span><strong>{{ value }}</strong><small>{{ n }}</small>
       </div>
     </div>
@@ -234,7 +258,7 @@ watch(sessions, groups => {
       <h2>最近协商</h2>
       <button v-for="m in history" :key="m.negotiation_id" :class="{ chosen: first?.negotiation_id === m.negotiation_id }"
         @click="choose(m.negotiation_id)">
-        {{ SETTING_LABEL[m.setting] }}{{ m.retry_of ? " · 重协商" : "" }}
+        {{ SETTING_LABEL[m.setting] }}{{ m.attempt > 1 ? " · 第 " + m.attempt + " 轮" : "" }}
         <small>{{ scenes[m.scene] }} · <span :class="m.status==='FALLBACK'?'warn':'muted'">{{ labels[m.status] || '进行中' }}</span><br>{{ time(m.ts) }}</small>
       </button>
       <span v-if="!first" class="muted">等待多方提案</span>
@@ -250,11 +274,21 @@ watch(sessions, groups => {
       <template v-else>
         <div class="heading">
           <strong>{{ SETTING_LABEL[first.setting] }} · {{ playing ? '分步回放' : '协商记录' }}</strong>
-          <button v-if="finished" class="btn" @click="playing ? stop() : replay(first.negotiation_id)">
-            {{ playing ? '跳到结果' : '回放本次' }}
+          <button v-if="finished" class="btn" @click="playing ? choose(rounds.at(-1).id) : replay()">
+            {{ playing ? '跳到结果' : rounds.length > 1 ? '回放全程' : '回放本次' }}
           </button>
         </div>
-        <p v-if="first.retry_of" class="warn">驾驶员约束变化，已重新征询各方（沿用原截止时间）</p>
+        <nav v-if="rounds.length > 1" class="rounds" aria-label="重协商流程">
+          <template v-for="(r,i) in rounds" :key="r.id">
+            <span v-if="i" aria-hidden="true">→</span>
+            <button :aria-pressed="r.id === first.negotiation_id" @click="choose(r.id)">
+              <b>第 {{ r.attempt }} 轮 {{ r.candidate == null ? '' : '· ' + fmt(r.candidate) }}</b>
+              <small v-if="r.end" :class="r.end.type === 'SUBMIT' ? 'ok' : 'warn'">{{ labels[r.end.type] }} {{ fmt(r.end.value) }}</small>
+              <small v-else-if="r.rejected" class="warn">{{ AGENT_LABEL[r.rejected.sender] || r.rejected.sender }}拒绝</small>
+              <small v-else>{{ r.retry ? '无交集，继续让步' : '征询中' }}</small>
+            </button>
+          </template>
+        </nav>
         <div class="steps">
           <span v-for="(name,i) in phases" :key="name" :class="{active:step >= i}">{{ i+1 }} {{ name }}</span>
         </div>
@@ -267,9 +301,19 @@ watch(sessions, groups => {
           <b class="arrow">→</b>
           <div class="node" :class="{lit:step>=1,warn:limits && limits[0]>limits[1]}">协商中心<strong>{{ candidate == null ? (step ? common || '征询中' : '待征询') : fmt(candidate) }}</strong></div>
           <b class="arrow" :class="{lit:result}">→</b>
-          <div class="node" :class="{lit:result}">仲裁器<strong :class="{warn:result?.type==='FALLBACK'}">{{ result ? labels[result.type] + ' ' + fmt(result.value) : '待仲裁' }}</strong></div>
+          <div class="node" :class="{lit:result}">仲裁器<strong :class="{warn:result?.type==='FALLBACK'}">{{ result ? labels[result.type] + ' ' + fmt(result.value) : currentRound?.retry && step === 3 ? '重新征询' : '待仲裁' }}</strong></div>
         </div>
         <div class="summary" :class="{warn:result?.type==='FALLBACK'}" aria-live="polite">{{ summary }}</div>
+        <div v-if="constraint" class="constraint">
+          <b>驾驶员约束</b>
+          <span>{{ constraint.lo > constraint.hi ? '多项约束无交集' : fmt(constraint.lo) + ' – ' + fmt(constraint.hi) }}</span>
+          <span v-for="m in constraint.conflicts" :key="m.request_id" class="warn">
+            {{ AGENT_LABEL[m.sender] || m.sender }} {{ fmt(m.value) }} 越界
+          </span>
+          <span v-if="constraint.violation !== null" :class="constraint.violation ? 'warn' : 'ok'">
+            仲裁 {{ fmt(result.value) }} {{ constraint.violation ? '违反约束' : '符合约束' }}
+          </span>
+        </div>
         <div v-for="(p,i) in participants" :key="i" class="offer">
           <div class="line">
             <b>{{ AGENT_LABEL[p.sender] || p.sender }}</b>
@@ -295,7 +339,7 @@ watch(sessions, groups => {
         <details :key="first.negotiation_id">
           <summary>逐轮消息（{{ visible.length }}）</summary>
           <article v-for="(m,i) in visible" :key="i">
-            <small>第 {{ m.round }} 轮</small>
+            <small>阶段 {{ m.round }}</small>
             <b>{{ AGENT_LABEL[m.sender] || m.sender }}</b>
             <span :class="['REJECT','CANCEL','FALLBACK'].includes(m.type) ? 'warn' : 'accent'">{{ labels[m.type] }}</span>
             <div>{{ m.detail }}
@@ -323,7 +367,7 @@ watch(sessions, groups => {
           <strong v-if="confirmed && decision.value != null">{{ fmt(decision.value) }}</strong>
           <small v-if="result.elapsed_ms != null"> · {{ result.elapsed_ms }} ms</small>
         </div>
-        <p v-else class="muted">{{ playing ? '回放中 · 不重复下发指令' : '等待仲裁' }}</p>
+        <p v-else class="muted">{{ playing ? '回放中 · 不重复下发指令' : currentRound?.retry ? '本轮未执行，已重新征询' : '等待仲裁' }}</p>
         <hr>
       <h2>决策情境 · {{ scenes[first?.scene] || '等待提案' }}</h2>
       <div v-if="comparison" class="policy">
@@ -348,6 +392,10 @@ watch(sessions, groups => {
 </template>
 
 <style scoped>
+.rounds {display:flex; gap:6px; align-items:center; margin:12px 0; color:var(--muted)}
+.rounds button {flex:1; min-width:0; padding:8px 2px; background:none; color:var(--text); border:1px solid var(--line-strong); border-radius:7px; font-size:13px; font-variant-numeric:tabular-nums}
+.rounds small {display:block; margin-top:4px; font-size:12px}
+.rounds button:hover,.rounds button[aria-pressed=true] {background:var(--panel-2); border-color:var(--accent); color:var(--accent)}
 .workspace { display:grid; height:100%; gap:12px; grid-template-columns: 18% minmax(0,1fr) 26%; grid-template-rows:auto auto minmax(0,1fr); font-size:14px }
 .online { display:flex; align-items:center; gap:16px; flex-wrap:wrap; grid-column:1/-1 }
 .online,.metrics { padding:8px 14px; gap:10px }
@@ -356,8 +404,9 @@ watch(sessions, groups => {
 .switch button[aria-pressed=true],.switch button:hover { background:var(--panel-2); color:var(--accent) }
 .online .run { background:var(--accent); color:var(--bg-0); font-weight:700 }
 .online .run:disabled { opacity:.55 }
-.metrics { grid-column:1/-1; display:grid; grid-template-columns: 15% 1fr 1fr 1.2fr 1.15fr; align-items:center }
+.metrics { grid-column:1/-1; display:grid; grid-template-columns: auto 1fr 1fr 1.35fr 1.45fr 1.15fr; align-items:center }
 .metrics div { display:flex; gap:7px; align-items:baseline; border-left:1px solid var(--line); padding-left:12px; flex-wrap:wrap; font-size:13px }
+.constraint { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 12px; padding:9px 0; border-block:1px solid var(--line); font-size:13px; font-variant-numeric:tabular-nums }
 .metrics strong { font-size:19px; font-variant-numeric:tabular-nums }
 .flow,.preview { display:grid; grid-template-columns:1.25fr 8% 1fr 8% 1fr; align-items:center; text-align:center; font-size:13px }
 .preview { width:95%; margin-bottom:24px; color:var(--accent) }
@@ -440,7 +489,7 @@ aside { overflow-wrap:anywhere }
 @media(max-width:1000px){.workspace{display:flex;flex-direction:column;height:auto}section{max-height:420px}.online{gap:8px}}
 @media(max-width:760px){
   .metrics,.zones { grid-template-columns:1fr 1fr }
-  .metrics>small { grid-column:1/-1 }
+  .metrics>small,.metrics>div:last-child { grid-column:1/-1 }
   .switch { order:4; width:100% }
   .switch button { flex:1; padding:6px 2px }
   .flow { font-size:11px }

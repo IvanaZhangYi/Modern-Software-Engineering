@@ -509,6 +509,8 @@ def main():
             if action == "brightness" and re.search(r"太亮|刺眼|太暗", text):
                 req["acceptable"] = [10, 40] if value == 10 else [50, 90]
                 req["concession"] = [10, 70] if value == 10 else [40, 90]
+                if value == 10 and payload.get("simulated") and payload.get("simulate_revision"):
+                    req["simulate_revision"] = True
             node.publish(P.CMD_REQUEST.format(device=device), req)
         if result["needs_cloud"]:
             node.publish(P.AGENT_ASK, {"text": text, "seat": payload.get("seat", "front_passenger"),

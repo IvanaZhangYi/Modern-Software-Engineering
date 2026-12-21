@@ -1,7 +1,9 @@
-"""三轮协议：提案、参与方反提案、候选值确认。只交换数据，不传递设备执行权限。"""
+"""每轮三个阶段：提案、参与方反提案、候选值确认。只交换数据，不传递设备执行权限。"""
+import math
+
 from . import protocol as P
 from .bus import now_ms
-from .coordination import interval, number
+from .coordination import MAX_ATTEMPTS, interval, number
 
 
 def within(req, value, field="concession"):
@@ -15,6 +17,7 @@ def within(req, value, field="concession"):
 def trace(node, session, sender, kind, step, detail, **extra):
     node.publish(P.NEG_TRACE, dict(negotiation_id=session["negotiation_id"],
                                   plan_id=session["plan_id"], setting=session["setting"],
+                                  attempt=session.get("attempt", 1), retry_of=session.get("retry_of"),
                                   sender=sender, type=kind, round=step, detail=detail, **extra))
 
 
@@ -46,11 +49,21 @@ def participate(node, name):
         offers.clear()
         state.clear()
 
-    def limits(r):
+    def limits(r, attempt, voting=False):
         spec = P.DEVICES[r["device"]][r["action"]]
         if not isinstance(spec, tuple):
             return [r["value"], r["value"]], "保留明确操作"
         lo, hi = interval(r, spec, "concession")
+        # 按轮释放预授权让步空间，硬约束始终在让步之后复核。
+        if "concession" in r and attempt < MAX_ATTEMPTS:
+            if (name == "passenger" and r["action"] == "brightness" and r.get("simulate_revision")
+                    and attempt == 1 and not voting):
+                return [lo, hi], "仿真初始意愿，投票前乘客将收紧要求"
+            a, b = interval(r, spec, "acceptable")
+            fraction = (attempt - 1) / (MAX_ATTEMPTS - 1)
+            lo, hi = max(lo, a - (a-lo)*fraction), min(hi, b + (hi-b)*fraction)
+            if isinstance(spec[0], int):
+                lo, hi = math.ceil(lo), math.floor(hi)
         if name == "driver_monitor" and r["action"] == "brightness":
             if (state.get("fan") or 0) < 4 or state.get("level") == "asleep":
                 lo = max(lo, 70)
@@ -65,7 +78,7 @@ def participate(node, name):
     def counter(topic, msg):
         sid = msg["negotiation_id"]
         now = now_ms()
-        for old, (deadline, _, _) in list(offers.items()):
+        for old, (deadline, _, _, _) in list(offers.items()):
             if deadline <= now:
                 offers.pop(old)
         if sid in offers or msg["round"] != 2 or not now < msg["expires_ms"] <= now + 500:
@@ -73,12 +86,13 @@ def participate(node, name):
         mine = [r for r in msg["requests"] if participant(r) == name]
         if not mine:
             return
+        attempt = msg.get("attempt", 1) if msg.get("progressive") else MAX_ATTEMPTS
         bounds, reasons = {}, []
         for r in mine:
-            bound, reason = limits(r)
+            bound, reason = limits(r, attempt)
             bounds[r["request_id"]] = bound
             reasons.append(reason)
-        offers[sid] = (msg["expires_ms"], mine, bounds)
+        offers[sid] = (msg["expires_ms"], mine, bounds, attempt)
         node.publish(P.NEG_COUNTER, dict(negotiation_id=sid, sender=name, round=2,
                                          bounds=bounds, reason="，".join(dict.fromkeys(reasons))), qos=1)
 
@@ -87,18 +101,19 @@ def participate(node, name):
         sid = msg["negotiation_id"]
         if sid not in offers or msg["round"] != 3:
             return
-        deadline, mine, bounds = offers.pop(sid)
+        deadline, mine, bounds, attempt = offers.pop(sid)
         if now_ms() >= deadline:
             return
         v = msg["value"]
-        accept = True
+        accept, reason = True, ""
         for r in mine:
             lo, hi = bounds[r["request_id"]]
-            (new_lo, new_hi), _ = limits(r)
+            (new_lo, new_hi), detail = limits(r, attempt, voting=True)
             if not within(r, v) or not lo <= v <= hi or not new_lo <= v <= new_hi:
                 accept = False
+                reason = f"乘客更新亮度上限为 {new_hi}%（仿真）" if r.get("simulate_revision") else detail
         node.publish(P.NEG_VOTE, dict(negotiation_id=sid, sender=name, round=3,
-                                      value=v, accept=accept), qos=1)
+                                      value=v, accept=accept, reason=reason), qos=1)
 
     @node.on(P.NEG_CANCEL)
     @node.on(P.NEG_RESULT)
