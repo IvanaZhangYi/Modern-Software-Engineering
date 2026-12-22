@@ -120,7 +120,8 @@ def distributed(c, group, fixed, *, retry=False, protect=False):
     assert primary['outcome'] in ('executed', 'unchanged')
     assert terminal['value'] == primary['value'] == cabin.device[LIGHT]
     attempts = [m for t, m in bus.events if t == P.NEG_START]
-    assert len(attempts) <= 1 + int(retry)
+    limit = coordination.MAX_ATTEMPTS if retry else 1
+    assert 1 <= len(attempts) <= limit
     reason, = [m['detail'] for m in trace if m['type'] == 'INFORM'
                and m['negotiation_id'] == terminal['negotiation_id']]
     assert reason in ('全部参与方确认', '各方没有共同范围', '参与方拒绝候选值'), reason

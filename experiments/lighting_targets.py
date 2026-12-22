@@ -46,8 +46,13 @@ def summary(rows, keys):
 
 
 if __name__ == '__main__':
+    import argparse
+    from pathlib import Path
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--out', type=Path, default=OUT)
+    out = parser.parse_args().out
     rows = list(sweep())
-    OUT.mkdir(exist_ok=True, parents=True)
-    save(OUT, 'raw', rows)
-    save(OUT, 'summary', summary(rows, ('mode', 'target')))
-    save(OUT, 'scenes', summary(rows, ('mode', 'target', 'scene')))
+    out.mkdir(exist_ok=True, parents=True)
+    save(out, 'raw', rows)
+    save(out, 'summary', summary(rows, ('mode', 'target')))
+    save(out, 'scenes', summary(rows, ('mode', 'target', 'scene')))

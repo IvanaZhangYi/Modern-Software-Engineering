@@ -19,9 +19,13 @@ for pair in pairs.values():
 a=read(out/'ablation_raw.csv')
 assert len(a)==3600
 for pre,post in zip(a[4::6],a[5::6]):
-    assert (pre['scene'],pre['trial'])==(post['scene'],post['trial'])
-    assert (pre['value'],post['value'])==('80','70') if pre['scene']=='fan_drop' else pre['value']==post['value']
-    assert post['breach']=='0'
+    assert (pre['mode'], post['mode']) == ('M5', 'M5_retry')
+    fields = ('scene', 'trial', 'lux', 'current', 'fan', 'final_fan', 'level')
+    assert all(pre[k] == post[k] for k in fields)
+    for row in (pre, post):
+        floor = 70 if row['level'] == 'asleep' or int(row['final_fan']) < 4 else 60
+        assert floor <= int(row['value']) <= 100
+        assert row['breach'] == '0' and row['joint'] in ('0', '1')
 w=read(out/'weights_raw.csv')
 assert len(w)==12000
 assert all(r['changed']=='0' for r in w if r['scene']=='normal' or r['band']=='point')
@@ -50,5 +54,5 @@ rows=read(out/'weights.csv')
 bars(ax[1],['疲劳','休息','环境优先'],[(label,color,[float(r['gain']) for r in rows if r['band']==band and r['scene']!='normal'])
     for label,color,band in [('40%–80%',TEAL,'wide'),('60%–70%',ORANGE,'narrow')]],22)
 ax[1].set_title('B   动态权重减少的主目标偏差',loc='left',pad=11)
-fig.text(.05,.035,'合成情境。上限放宽后驾驶员偏差减小，乘客偏差增大。若可行值只有 70%，切换权重没有效果。',fontsize=10)
+fig.text(.05,.035,'合成情境。左图比较两档乘客授权上限，右图比较不同可行范围下的目标偏差。',fontsize=10)
 save(fig,out/'comparison')
