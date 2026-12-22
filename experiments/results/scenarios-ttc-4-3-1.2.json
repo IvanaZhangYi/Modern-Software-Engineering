@@ -1,0 +1,81 @@
+[
+  {
+    "scenario": "collision",
+    "passed": true,
+    "duration_s": 14,
+    "levels": [
+      "normal"
+    ],
+    "alerts": {
+      "warning": [
+        "normal",
+        4.0,
+        4.0
+      ],
+      "critical": [
+        "normal",
+        3.0,
+        4.0
+      ],
+      "none": [
+        "normal",
+        4.09,
+        4.0
+      ]
+    },
+    "decisions": [
+      [
+        "safety",
+        "pretension",
+        true,
+        "executed"
+      ],
+      [
+        "safety",
+        "pretension",
+        false,
+        "executed"
+      ]
+    ]
+  },
+  {
+    "scenario": "distracted_collision",
+    "passed": true,
+    "duration_s": 14,
+    "levels": [
+      "distracted",
+      "normal"
+    ],
+    "alerts": {
+      "warning": [
+        "distracted",
+        4.8,
+        4.8
+      ],
+      "critical": [
+        "distracted",
+        3.6,
+        4.8
+      ],
+      "none": [
+        "distracted",
+        6.36,
+        4.8
+      ]
+    },
+    "decisions": [
+      [
+        "safety",
+        "pretension",
+        true,
+        "executed"
+      ],
+      [
+        "safety",
+        "pretension",
+        false,
+        "executed"
+      ]
+    ]
+  }
+]

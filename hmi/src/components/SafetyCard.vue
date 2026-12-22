@@ -30,7 +30,7 @@ const tone = { fault: 'warn', none: 'ok', warning: 'warn', critical: 'danger' }
       <span class="muted">接近速度</span><span>{{ radar.closing_speed_mps?.toFixed(1) ?? '—' }} m/s</span>
       <span class="muted">预警阈值</span>
       <span>
-        {{ cabin.alert.warn_ttc_s ?? 4.0 }} s / {{ cabin.alert.critical_ttc_s ?? 2.5 }} s
+        {{ cabin.alert.warn_ttc_s ?? 4.0 }} s / {{ cabin.alert.critical_ttc_s ?? 3.0 }} s
         <span v-if="(cabin.alert.warn_ttc_s ?? 4) > 4" class="badge warn">驾驶员分心，已提前</span>
       </span>
       <span class="muted">安全带</span>

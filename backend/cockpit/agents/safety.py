@@ -1,6 +1,6 @@
 """安全预警智能体：根据前车距离和接近速度计算碰撞时间（TTC），分级预警并联动安全带预紧。
 
-驾驶员疲劳或分心时，预警阈值放大 1.4 倍，让预警更早触发。
+驾驶员疲劳或分心时，预警阈值放大 1.2 倍，让预警更早触发。
 """
 
 import math
@@ -12,8 +12,8 @@ from ..bus import AgentNode, now_ms, setup_logging
 
 NAME = "safety"
 WARN_TTC = 4.0      # 秒
-CRITICAL_TTC = 2.5  # 秒
-INATTENTIVE_FACTOR = 1.4
+CRITICAL_TTC = 3.0  # 秒
+INATTENTIVE_FACTOR = 1.2
 
 
 RADAR_TIMEOUT_MS = 1000
@@ -34,7 +34,8 @@ def ttc(distance_m: float, closing_speed_mps: float) -> float | None:
 
 def thresholds(driver_level: str) -> tuple[float, float]:
     f = INATTENTIVE_FACTOR if driver_level in P.INATTENTIVE_LEVELS else 1.0
-    return WARN_TTC * f, CRITICAL_TTC * f
+    # 与发布的阈值保持一致，避免 3.0 × 1.2 的浮点误差漏判 3.6 秒边界。
+    return round(WARN_TTC * f, 2), round(CRITICAL_TTC * f, 2)
 
 
 def risk_level(t: float | None, driver_level: str) -> str:

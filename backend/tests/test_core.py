@@ -78,10 +78,12 @@ def test_passenger_parser():
 def test_ttc_and_inattentive_threshold():
     assert ttc(40, 10) == 4.0
     assert ttc(40, 0) == float("inf")
-    assert risk_level(5.0, "normal") == "none"
-    assert risk_level(5.0, "distracted") == "warning"   # 4.0 * 1.4 = 5.6
-    assert risk_level(3.0, "normal") == "warning"
-    assert risk_level(3.0, "tired") == "critical"       # 2.5 * 1.4 = 3.5
+    for state, warn, critical in [("normal", 4.0, 3.0), ("distracted", 4.8, 3.6),
+                                  ("tired", 4.8, 3.6), ("asleep", 4.8, 3.6)]:
+        assert risk_level(warn + 0.01, state) == "none"
+        assert risk_level(warn, state) == "warning"
+        assert risk_level(critical + 0.01, state) == "warning"
+        assert risk_level(critical, state) == "critical"
 
 
 def test_environment_policy():
