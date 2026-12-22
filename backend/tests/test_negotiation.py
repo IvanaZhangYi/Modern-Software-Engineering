@@ -211,3 +211,35 @@ def test_member_refusal_restarts_and_stops_after_three_attempts(negotiation, who
         bus.send(P.NEG_RESULT, dict(rejection, approved=True))
     assert len(bus.messages(P.NEG_START)) == 3
     assert len(bus.messages(LIGHT)) == 1
+
+
+@pytest.mark.parametrize("scene,revision,expected,approved,caps", [
+    ("stable", False, 60, True, [40, 70]),
+    ("fan_drop", False, 70, True, [40, 70, 70]),
+    ("exact", False, 80, False, [30]),
+    ("stable", True, 60, True, [70, 55, 70]),
+])
+def test_lighting_concessions(monkeypatch, scene, revision, expected, approved, caps):
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "experiments"))
+    import negotiation_study as study
+
+    case = dict(scene=scene, level="tired", lux=70, current=30, fan=5,
+                final_fan=2 if scene == "fan_drop" else 5)
+    group = study.requests(case, 60, 70)
+    if revision:
+        group[1]["simulate_revision"] = True
+    bus = study.Bus()
+    monkeypatch.setattr(study, "Bus", lambda: bus)
+    value, agreed, _ = study.distributed(case, group, False, retry=True, protect=True)
+    assert (value, agreed) == (expected, approved)
+    events = [m for t, m in bus.events if t == P.NEG_TRACE]
+    assert [next(iter(m["bounds"].values()))[1] for m in events
+            if m["type"] == "COUNTER_PROPOSE" and m["sender"] == "passenger"] == caps
+    starts = [m for t, m in bus.events if t == P.NEG_START]
+    assert [m["attempt"] for m in starts] == list(range(1, len(caps) + 1))
+    assert len(starts) <= coordination.MAX_ATTEMPTS
+    assert all(m["expires_ms"] <= starts[0]["expires_ms"] for m in starts)
+    if scene == "fan_drop":
+        assert [m["value"] for m in events if m["type"] == "CANDIDATE"] == [60, 70]
+        assert any(m["type"] == "REJECT" and m["sender"] == "driver_monitor" for m in events)

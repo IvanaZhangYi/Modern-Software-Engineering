@@ -86,7 +86,9 @@ def participate(node, name):
         mine = [r for r in msg["requests"] if participant(r) == name]
         if not mine:
             return
-        attempt = msg.get("attempt", 1) if msg.get("progressive") else MAX_ATTEMPTS
+        # 仅改变本轮放宽幅度，真实会话轮次、截止时间和硬约束不变。
+        gradual = msg.get("progressive") and msg.get("full_range") is not True
+        attempt = msg.get("attempt", 1) if gradual else MAX_ATTEMPTS
         bounds, reasons = {}, []
         for r in mine:
             bound, reason = limits(r, attempt)

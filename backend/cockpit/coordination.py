@@ -214,13 +214,14 @@ class Coordinator:
         self.node.publish(P.JOINT_PLAN, dict(plan_id=plan, scene=scene, weights=WEIGHTS[scene],
                                              actions=actions, elapsed_ms=round((self.clock() - start)*1000)))
 
-    def begin(self, plan, key, scene, group, pref, *, previous=None):
+    def begin(self, plan, key, scene, group, pref, *, previous=None, full_range=False):
         from .negotiation import trace
         sid = uuid.uuid4().hex[:16]
         start = previous["start"] if previous else self.start
         deadline = start + .5
         session = dict(attempt=previous["attempt"] + 1 if previous else 1,
-                       progressive=self.retry_enabled, negotiation_id=sid, plan_id=plan, setting=key, scene=scene,
+                       progressive=self.retry_enabled, full_range=full_range,
+                       negotiation_id=sid, plan_id=plan, setting=key, scene=scene,
                        requests=group, preference=pref, current=self.arb.state[key],
                        expires_ms=now_ms()+int((deadline-self.clock())*1000))
         if previous:
@@ -261,7 +262,11 @@ class Coordinator:
                 and (refusal or legacy or msg.get("expand") is True)
                 and self.clock() < s["deadline"] - .05 and now_ms() < s["expires_ms"] - 50):
             trace(self.node, s, "arbiter", "RETRY", 3, reason + "，重新征询各方")
-            return self.begin(s["plan_id"], s["setting"], s["scene"], group, s["preference"], previous=s)
+            # 仅亮度首轮无交集、最大授权仍相交时提前放宽。保留末轮复核状态变化。
+            full_range = (s["setting"] == "cabin_light.brightness" and s["attempt"] == 1
+                          and msg.get("expand") is True and who is None)
+            return self.begin(s["plan_id"], s["setting"], s["scene"], group, s["preference"],
+                              previous=s, full_range=full_range)
         if not valid:
             reason = "仲裁复核未通过 · " + (rejected.get("note") or "原请求已失效")
         if (not reason and s["setting"] == "cabin_light.brightness"
