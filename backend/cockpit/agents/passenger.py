@@ -107,9 +107,12 @@ def parse(text: str, state: dict, seat: str = "driver") -> dict:
     elif re.search(r"(打开|开)(一下)?(车内)?灯|灯(打开|开一下)|太暗", t):
         actions.append(("cabin_light", "brightness", 70))
         intent = "light_on"
-    elif re.search(r"(关闭|关)(一下)?(车内)?灯|灯(关掉|关上|关一下)|太亮|刺眼", t):
-        actions.append(("cabin_light", "brightness", 10))
+    elif re.search(r"关(闭|掉|上)?(一下)?(车内)?灯|灯(关掉|关上|关一下|关闭|关了)", t):
+        actions.append(("cabin_light", "brightness", 0))
         intent = "light_off"
+    elif re.search(r"太亮|刺眼", t):
+        actions.append(("cabin_light", "brightness", 10))
+        intent = "light_dim"
     elif re.search(r"外循环|换气|透透气", t):
         actions.append(("hvac", "air_mode", "fresh"))
         intent = "fresh_air"
@@ -506,7 +509,7 @@ def main():
             req = make_request(NAME, "passenger_explicit", device, action, value,
                                f"乘客：「{text}」", result["hold_s"])
             # 体感表达允许小幅让步，手动数值、开关和已确认推荐保持精确。
-            if action == "brightness" and re.search(r"太亮|刺眼|太暗", text):
+            if result["intent"] == "light_dim" or (result["intent"] == "light_on" and "太暗" in text):
                 req["acceptable"] = [10, 40] if value == 10 else [50, 90]
                 req["concession"] = [10, 70] if value == 10 else [40, 90]
                 if value == 10 and payload.get("simulated") and payload.get("simulate_revision"):

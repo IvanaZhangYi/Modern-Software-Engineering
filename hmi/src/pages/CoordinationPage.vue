@@ -11,7 +11,7 @@ const demos = [
   { id:'neg_air', label:'空气质量', info:'二氧化碳浓度升高，乘客与环境智能体共同调整风量' },
 
 ]
-const fallbackDemo = { id:'neg_conflict', label:'强冲突回退', info:'乘客要求关灯（10%），低于驾驶员亮度下限。无共同范围时，优先采用驾驶员目标。' }
+const fallbackDemo = { id:'neg_conflict', label:'强冲突回退', info:'乘客要求关灯（0%），低于驾驶员亮度下限。无共同范围时，优先采用驾驶员目标。' }
 const retryDemo = { id:'neg_retry', label:'动态重协商', info:'乘客在投票时将亮度上限收紧到 40%，再让步至 55%、70%，三方重新确认。' }
 const scenario = ref(demos[0])
 const lightTarget = ref(80)

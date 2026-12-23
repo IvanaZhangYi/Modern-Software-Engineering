@@ -454,3 +454,28 @@ def test_speech_scope(emotion_service, seat, delay, expected):
     node.negative()
     node.flush_commands()
     assert any(t == P.HMI_NOTICE for t, _ in node.messages) == expected
+
+
+@pytest.mark.parametrize("text", ["关闭车内灯", "关灯", "把灯关掉", "太亮了，帮我关灯"])
+def test_light_off_is_exact(emotion_service, text):
+    from cockpit import protocol as P
+    node, _ = emotion_service
+    node.emit(P.UTTERANCE, {"text": text})
+    request = node.latest(P.CMD_REQUEST.format(device="cabin_light"))
+    assert node.latest(P.PASSENGER_STATE)["intent"] == "light_off"
+    assert request["value"] == 0
+    assert "acceptable" not in request and "concession" not in request
+    node.flush_commands()
+    assert node.arbiter.state["cabin_light.brightness"] == 0
+
+
+@pytest.mark.parametrize("text", ["车内灯光太亮了", "有点刺眼"])
+def test_light_dim_can_negotiate(emotion_service, text):
+    from cockpit import protocol as P
+    node, _ = emotion_service
+    node.emit(P.UTTERANCE, {"text": text})
+    request = node.latest(P.CMD_REQUEST.format(device="cabin_light"))
+    assert node.latest(P.PASSENGER_STATE)["intent"] == "light_dim"
+    assert request["value"] == 10
+    assert request["acceptable"] == [10, 40]
+    assert request["concession"] == [10, 70]
