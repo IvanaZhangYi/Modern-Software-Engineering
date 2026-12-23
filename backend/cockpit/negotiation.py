@@ -81,7 +81,7 @@ def participate(node, name):
         for old, (deadline, _, _, _) in list(offers.items()):
             if deadline <= now:
                 offers.pop(old)
-        if sid in offers or msg["round"] != 2 or not now < msg["expires_ms"] <= now + 500:
+        if sid in offers or msg["round"] != 2 or not now < msg["expires_ms"] <= now + P.NEGOTIATION_BUDGET_MS:
             return
         mine = [r for r in msg["requests"] if participant(r) == name]
         if not mine:
