@@ -302,6 +302,8 @@ curl -X POST 'http://127.0.0.1:8000/emotion/speech?seat=front_passenger&publish_
 
 驾驶员亮度 80% 沿用初版仿真对照，未经实车标定。「疲劳调光」和「强冲突」支持在运行前选择 70%–90% 的目标值。详见[亮度参数依据及七档配对实验](experiments/results/lighting_targets/README.md)。
 
+第 09–12 章的[六组补充实验与反例](experiments/results/arbitration_evidence/README.md)覆盖延时与轮数、固定优先级、提前让步、亮度范围、调温过冲和动态权重保护。运行 `python experiments/arbitration_evidence.py` 可在独立目录复现。计时数据使用虚拟时钟，真实 MQTT 联调单独统计。
+
 「协同决策」顶部选择场景后，点击「运行协商演示」。场景切换会重置仿真座舱。点击历史记录可回放，不会重复下发指令。
 
 | 演示 | 场景参数 | 观察重点 |

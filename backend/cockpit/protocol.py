@@ -143,6 +143,8 @@ def fatigue_grade(level: str, score: float | None = 0.0, eyes_closed_s: float = 
 
 # 实时协商。最终控制权只在仲裁器，协商消息不作为设备指令。
 ASSIST_RECOMMEND = "cabin/agent/recommend"
+# 仲裁端总预算与接收方校验使用同一上限，包含收集窗口。
+NEGOTIATION_BUDGET_MS = 500
 NEG_START = "cabin/negotiation/propose"
 NEG_CFP = "cabin/negotiation/cfp"
 NEG_COUNTER = "cabin/negotiation/counter"

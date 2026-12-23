@@ -62,7 +62,7 @@ def register_handlers(node, *, protect=True):
     @node.on(P.NEG_START)
     def start(topic, msg):
         sid = msg["negotiation_id"]
-        if sid in active or not now_ms() < msg["expires_ms"] <= now_ms() + 500:
+        if sid in active or not now_ms() < msg["expires_ms"] <= now_ms() + P.NEGOTIATION_BUDGET_MS:
             return
         members = {participant(r) for r in msg["requests"]}
         s = dict(msg, members=members, counters={}, voters=set(), round=2, due=now_ms()+ROUND_MS)

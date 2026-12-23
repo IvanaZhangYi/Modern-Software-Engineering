@@ -11,6 +11,7 @@ WINDOW = 0.100
 BUDGET = 0.300
 MAX_BATCH = 64
 MAX_ATTEMPTS = 3
+RETRY_RESERVE_MS = 50
 # 驾驶状态、乘客需求、环境、历史偏好
 WEIGHTS = {
     "normal": (.20, .35, .25, .20),
@@ -218,7 +219,7 @@ class Coordinator:
         from .negotiation import trace
         sid = uuid.uuid4().hex[:16]
         start = previous["start"] if previous else self.start
-        deadline = start + .5
+        deadline = start + P.NEGOTIATION_BUDGET_MS / 1000
         session = dict(attempt=previous["attempt"] + 1 if previous else 1,
                        progressive=self.retry_enabled, full_range=full_range,
                        negotiation_id=sid, plan_id=plan, setting=key, scene=scene,
@@ -260,7 +261,8 @@ class Coordinator:
         if (self.retry_enabled and valid and not self.critical and s["attempt"] < MAX_ATTEMPTS
                 and msg.get("approved") is False and msg.get("refresh") is True
                 and (refusal or legacy or msg.get("expand") is True)
-                and self.clock() < s["deadline"] - .05 and now_ms() < s["expires_ms"] - 50):
+                and self.clock() < s["deadline"] - RETRY_RESERVE_MS / 1000
+                and now_ms() < s["expires_ms"] - RETRY_RESERVE_MS):
             trace(self.node, s, "arbiter", "RETRY", 3, reason + "，重新征询各方")
             # 仅亮度首轮无交集、最大授权仍相交时提前放宽。保留末轮复核状态变化。
             full_range = (s["setting"] == "cabin_light.brightness" and s["attempt"] == 1
